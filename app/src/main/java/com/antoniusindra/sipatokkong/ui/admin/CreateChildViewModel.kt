@@ -28,13 +28,18 @@ data class CreateChildUiState(
     val nama: String = "",
     val tanggalLahir: LocalDate? = null,
     val catatan: String = "",
-    val selectedRelawanId: String? = null,
+    val selectedRelawanIds: List<String> = emptyList(),
     val isSubmitting: Boolean = false,
     val isSuccess: Boolean = false,
     val error: String? = null,
 ) {
     val selectedParentName: String? get() = parents.firstOrNull { it.id == selectedOrangtuaId }?.fullName
-    val selectedRelawanName: String? get() = relawans.firstOrNull { it.id == selectedRelawanId }?.fullName
+
+    val assignableRelawans: List<ProfileOption>
+        get() = relawans.filter { it.id !in selectedRelawanIds }
+
+    fun relawanNameOf(id: String): String =
+        relawans.firstOrNull { it.id == id }?.fullName ?: "Relawan"
 }
 
 class CreateChildViewModel(
@@ -71,7 +76,15 @@ class CreateChildViewModel(
     fun onNamaChange(v: String) = _uiState.update { it.copy(nama = v, error = null) }
     fun onTanggalLahirChange(d: LocalDate?) = _uiState.update { it.copy(tanggalLahir = d) }
     fun onCatatanChange(v: String) = _uiState.update { it.copy(catatan = v) }
-    fun onRelawanSelected(id: String?) = _uiState.update { it.copy(selectedRelawanId = id) }
+
+    fun addRelawan(id: String) = _uiState.update {
+        if (id in it.selectedRelawanIds) it
+        else it.copy(selectedRelawanIds = it.selectedRelawanIds + id)
+    }
+
+    fun removeRelawan(id: String) = _uiState.update {
+        it.copy(selectedRelawanIds = it.selectedRelawanIds - id)
+    }
 
     fun submit() {
         val s = _uiState.value
@@ -88,7 +101,6 @@ class CreateChildViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, error = null) }
             try {
-                // Soft MVP rule: one child per parent (not enforced in DB, so easy to relax later).
                 if (childRepository.hasChild(s.selectedOrangtuaId)) {
                     _uiState.update {
                         it.copy(
@@ -108,9 +120,7 @@ class CreateChildViewModel(
                         createdBy = adminId,
                     )
                 )
-                if (s.selectedRelawanId != null) {
-                    childRepository.assignVolunteer(anakId, s.selectedRelawanId)
-                }
+                childRepository.assignVolunteers(anakId, s.selectedRelawanIds)
                 _uiState.update { it.copy(isSubmitting = false, isSuccess = true) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSubmitting = false, error = ErrorText.of(e, "Gagal menyimpan data anak")) }

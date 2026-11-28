@@ -1,8 +1,12 @@
 package com.antoniusindra.sipatokkong
 
+import com.antoniusindra.sipatokkong.data.model.Child
+import com.antoniusindra.sipatokkong.data.model.ChildVolunteerPair
 import com.antoniusindra.sipatokkong.data.model.Presensi
 import com.antoniusindra.sipatokkong.data.model.Profile
 import com.antoniusindra.sipatokkong.data.model.UserRole
+import com.antoniusindra.sipatokkong.ui.admin.AbsensiStatusFilter
+import com.antoniusindra.sipatokkong.ui.admin.AbsensiViewMode
 import com.antoniusindra.sipatokkong.ui.admin.RekapAbsensiUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -207,5 +211,75 @@ class RekapAbsensiStateTest {
             query = "kevin",
         )
         assertEquals(1, ui.totalKunjungan)
+    }
+
+    @Test
+    fun `statusFilter splits visited and zero-visit volunteers objectively`() {
+        val base = state(
+            relawan = listOf(
+                relawan("r1", "Kevin", isActive = true),
+                relawan("r2", "Aminah", isActive = true),
+                relawan("r3", "Budi Nonaktif", isActive = false),
+            ),
+            visits = listOf(
+                visit("r1", "a1", "2026-08-05"),
+                visit("r1", "a2", "2026-08-06"),
+            ),
+        )
+        assertEquals(2, base.totalAnakDikunjungi)
+        assertEquals(1, base.relawanSudahBerkunjung)
+        assertEquals(2, base.relawanTanpaKunjungan)
+
+        val visitedOnly = base.copy(statusFilter = AbsensiStatusFilter.VISITED)
+        assertEquals(listOf("r1"), visitedOnly.visibleRelawan.map { it.id })
+
+        val zeroVisitsOnly = base.copy(statusFilter = AbsensiStatusFilter.NO_VISITS)
+        assertEquals(listOf("r2", "r3"), zeroVisitsOnly.visibleRelawan.map { it.id })
+    }
+
+    @Test
+    fun `child handled by two volunteers is covered when at least one volunteer visits`() {
+        val ui = state(
+            relawan = listOf(
+                relawan("r1", "Kak Dewi"),
+                relawan("r2", "Kak Anton"),
+            ),
+            visits = listOf(
+                // Only Kak Dewi visits Almair; Kak Anton handles remote program authoring
+                visit("r1", "a1", "2026-08-10"),
+            ),
+        ).copy(
+            children = listOf(
+                Child(id = "a1", nama = "Almair", orangtuaId = "p1", isActive = true),
+                Child(id = "a2", nama = "Budi", orangtuaId = "p2", isActive = true),
+                Child(id = "a3", nama = "Alumni Nonaktif", orangtuaId = "p3", isActive = false),
+            ),
+            childVolunteerPairs = listOf(
+                ChildVolunteerPair(anakId = "a1", relawanId = "r1"),
+                ChildVolunteerPair(anakId = "a1", relawanId = "r2"),
+                ChildVolunteerPair(anakId = "a2", relawanId = "r1"),
+                ChildVolunteerPair(anakId = "a2", relawanId = "r2"),
+            ),
+        )
+
+        assertEquals(2, ui.activeChildrenCount)
+        assertEquals(1, ui.visitedActiveChildrenCount)
+        assertEquals(1, ui.unvisitedActiveChildrenCount)
+
+        // Only Budi is flagged as unvisited, carrying both assigned volunteer names sorted
+        val unvisited = ui.unvisitedActiveChildren.single()
+        assertEquals("Budi", unvisited.nama)
+        assertEquals(listOf("Kak Anton", "Kak Dewi"), unvisited.assignedVolunteers)
+
+        // Default viewMode is PER_ANAK, sorting active unvisited Budi first before visited Almair
+        assertEquals(AbsensiViewMode.PER_ANAK, ui.viewMode)
+        assertEquals(listOf("Budi", "Almair", "Alumni Nonaktif"), ui.perAnak.map { it.nama })
+        assertEquals("Kak Dewi", ui.perAnak.first { it.id == "a1" }.relawanTerakhir)
+
+        // Searching by volunteer name in PER_ANAK matches assigned children
+        assertEquals(2, ui.copy(query = "dewi").visibleAnak.size)
+
+        // Filtering NO_VISITS in PER_ANAK keeps only active unvisited Budi (excludes inactive alumni)
+        assertEquals(listOf("Budi"), ui.copy(statusFilter = AbsensiStatusFilter.NO_VISITS).visibleAnak.map { it.nama })
     }
 }

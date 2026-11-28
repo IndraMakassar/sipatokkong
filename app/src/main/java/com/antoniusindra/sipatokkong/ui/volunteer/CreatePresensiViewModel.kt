@@ -103,8 +103,9 @@ class CreatePresensiViewModel(
         it.copy(fotoUri = uri.toString(), error = null)
     }
 
-    fun submit() {
+    fun submit(latitude: Double? = null, longitude: Double? = null) {
         val s = _uiState.value
+        if (s.isSubmitting) return
         val relawanId = (sessionManager.state.value as? SessionManager.State.SignedIn)?.profile?.id
         when {
             s.selectedAnakId == null -> return fail("Pilih anak terlebih dahulu.")
@@ -113,10 +114,6 @@ class CreatePresensiViewModel(
             relawanId == null -> return fail("Sesi tidak valid. Silakan login ulang.")
         }
 
-        // Asked before the attempt, not after it. Without this the user waits out a connection
-        // timeout to be told something the phone already knew -- and here they burn upload data
-        // getting there. A false positive is possible (see Connectivity), so the mapped error on
-        // the way back still has the last word.
         if (!Connectivity.isOnline(ServiceLocator.appContext)) {
             return fail(ErrorText.OFFLINE)
         }
@@ -128,9 +125,10 @@ class CreatePresensiViewModel(
                     ServiceLocator.appContext,
                     Uri.parse(s.fotoUri),
                 )
-                // Last guard before the bucket's own 6 MB limit rejects it with a raw error.
-                if (bytes.size > ImageCompressor.MAX_UPLOAD_BYTES) {
-                    throw IllegalStateException("Foto terlalu besar untuk diunggah. Coba foto lain.")
+                if (bytes.size > com.antoniusindra.sipatokkong.core.media.MediaUploadLimits.MAX_IMAGE_UPLOAD_BYTES) {
+                    throw com.antoniusindra.sipatokkong.core.util.UserFacingException(
+                        "Foto terlalu besar untuk diunggah (maks. 6 MB). Coba foto lain."
+                    )
                 }
 
                 val path = presensiRepository.uploadFoto(s.selectedAnakId!!, bytes)
@@ -142,6 +140,8 @@ class CreatePresensiViewModel(
                         tanggal = s.tanggal.format(DateTimeFormatter.ISO_LOCAL_DATE),
                         catatan = s.catatan.trim().ifBlank { null },
                         fotoPath = path,
+                        latitude = latitude,
+                        longitude = longitude,
                     )
                 )
                 _uiState.update { it.copy(isSubmitting = false, isSuccess = true) }

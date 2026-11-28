@@ -48,7 +48,15 @@ data class VolunteerHomeUiState(
      * `isStopped` separately reads as thorough but changes nothing.
      */
     val activePrograms: List<Task>
-        get() = programs.filter { !it.toRecurrenceRule().isFinished(today) }
+        get() {
+            val replacedIds = programs.mapNotNull { it.previousVersionId }.toSet()
+            return programs.filter { task ->
+                task.cancelledAt == null &&
+                    task.id !in replacedIds &&
+                    !(task.status == "done" && !task.isRecurring) &&
+                    !task.toRecurrenceRule().isFinished(today)
+            }
+        }
 
     val activeCount: Int get() = activePrograms.size
 

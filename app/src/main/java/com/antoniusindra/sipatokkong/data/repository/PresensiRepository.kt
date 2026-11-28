@@ -10,49 +10,73 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.time.Duration.Companion.hours
 
-/** Volunteer attendance ("presensi") — one row per home visit, with a proof photo. */
+/** Volunteer attendance ("presensi") — one row per home visit, with a proof photo and optional GPS. */
 class PresensiRepository(private val client: SupabaseClient) {
 
-    /**
-     * Uploads the proof photo to the private `presensi` bucket and returns the stored path.
-     *
-     * Always `.jpg`: the bucket only accepts `image/jpeg` and `image/webp`, and everything is
-     * re-encoded to JPEG on the way in to stay under its 6 MB cap.
-     */
     suspend fun uploadFoto(anakId: String, bytes: ByteArray): String =
         client.uploadChildMedia("presensi", anakId, bytes, "jpg")
 
     /**
-     * Logs one visit. RLS `presensi_insert` requires `relawan_id = auth.uid()` **and**
-     * `is_relawan_of(anak_id)`, so a volunteer cannot write for a child they are not assigned to.
+     * Logs one visit.
      *
-     * The unique index `presensi_unik_harian` rejects a second row for the same
-     * (relawan, anak, tanggal); callers are expected to translate that into a readable message.
+     * Includes a deployment-gap safety net: if migration `0019_presensi_location.sql` has not yet
+     * been applied to the remote database and PostgREST rejects `latitude`/`longitude` as unknown
+     * columns (`PGRST204` / `42703`), the insert retries without coordinates so attendance logging
+     * stays uninterrupted.
      */
     suspend fun create(insert: PresensiInsert) {
-        client.postgrest.from("presensi").insert(insert)
+        try {
+            client.postgrest.from("presensi").insert(insert)
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase()
+            val missingLocationCol = (insert.latitude != null || insert.longitude != null) &&
+                (msg.contains("latitude") || msg.contains("longitude")) &&
+                (msg.contains("pgrst204") || msg.contains("42703") || msg.contains("schema cache") || msg.contains("does not exist"))
+            if (missingLocationCol) {
+                client.postgrest.from("presensi").insert(insert.copy(latitude = null, longitude = null))
+            } else {
+                throw e
+            }
+        }
     }
 
-    /**
-     * The signed-in volunteer's own visits, newest first.
-     *
-     * No explicit filter: RLS `presensi_select` already narrows this to `relawan_id = auth.uid()`
-     * for a volunteer, the same way `ChildRepository.childrenForCurrentVolunteer()` leans on
-     * `anak_select`.
-     */
+    /** The signed-in volunteer's own visits, newest first. */
     suspend fun listForCurrentVolunteer(): List<Presensi> =
         client.postgrest.from("presensi")
             .select { order("tanggal", Order.DESCENDING) }
             .decodeList()
 
-    /**
-     * Every visit in a date range, both ends inclusive — for the admin recap.
-     * The same `presensi_select` policy hands an admin all rows via `is_admin()`.
-     */
+    /** Every visit in a date range, both ends inclusive — for the admin recap. */
     suspend fun listBetween(from: LocalDate, to: LocalDate): List<Presensi> =
         client.postgrest.from("presensi")
             .select {
                 filter {
+                    gte("tanggal", from.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                    lte("tanggal", to.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                }
+                order("tanggal", Order.DESCENDING)
+            }
+            .decodeList()
+
+    /** Every visit logged by [relawanId] in `[from, to]`, newest first — for the admin proof view. */
+    suspend fun listForRelawan(relawanId: String, from: LocalDate, to: LocalDate): List<Presensi> =
+        client.postgrest.from("presensi")
+            .select {
+                filter {
+                    eq("relawan_id", relawanId)
+                    gte("tanggal", from.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                    lte("tanggal", to.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                }
+                order("tanggal", Order.DESCENDING)
+            }
+            .decodeList()
+
+    /** Every visit logged for [anakId] in `[from, to]`, newest first — for the admin child proof view. */
+    suspend fun listForAnak(anakId: String, from: LocalDate, to: LocalDate): List<Presensi> =
+        client.postgrest.from("presensi")
+            .select {
+                filter {
+                    eq("anak_id", anakId)
                     gte("tanggal", from.format(DateTimeFormatter.ISO_LOCAL_DATE))
                     lte("tanggal", to.format(DateTimeFormatter.ISO_LOCAL_DATE))
                 }

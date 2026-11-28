@@ -5,25 +5,37 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.antoniusindra.sipatokkong.core.auth.SessionManager
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
+import com.antoniusindra.sipatokkong.core.media.MediaBucket
+import com.antoniusindra.sipatokkong.core.media.MediaDownloadHandler
+import com.antoniusindra.sipatokkong.core.media.MediaRef
 import com.antoniusindra.sipatokkong.core.util.ErrorText
 import com.antoniusindra.sipatokkong.data.model.ChildOption
-import com.antoniusindra.sipatokkong.core.auth.SessionManager
 import com.antoniusindra.sipatokkong.data.model.Task
 import com.antoniusindra.sipatokkong.data.model.TaskTemplateInsert
 import com.antoniusindra.sipatokkong.data.repository.ChildRepository
+import com.antoniusindra.sipatokkong.data.repository.ProfileRepository
 import com.antoniusindra.sipatokkong.data.repository.TaskRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 
 data class ProgramListUiState(
     val programs: List<Task> = emptyList(),
+    val children: List<ChildOption> = emptyList(),
     val childNames: Map<String, String> = emptyMap(),
-    val today: LocalDate = LocalDate.now(java.time.ZoneId.of("Asia/Makassar")),
+    val volunteerNames: Map<String, String> = emptyMap(),
+    val currentVolunteerId: String? = null,
+    val selectedAnakId: String? = null,
+    val demoUrls: Map<String, String> = emptyMap(),
+    val today: LocalDate = LocalDate.now(ZoneId.of("Asia/Makassar")),
     val isLoading: Boolean = true,
     val stoppingId: String? = null,
     /** Id of the program currently being turned into a template, if any. */
@@ -33,46 +45,89 @@ data class ProgramListUiState(
     /** A failed *load*. Replaces the list, because there is nothing to show. */
     val error: String? = null,
     /**
-     * A failed *action*, kept apart from [error] on purpose.
-     *
-     * Both used to share one field, so a failed "Hentikan Program" wiped the whole list and left a
-     * full-screen red message — the volunteer lost everything they were looking at because one
-     * button failed.
+     * A failed *action*, kept apart from [error] on purpose so a failed stop/cancel does not wipe
+     * the list off screen.
      */
     val actionError: String? = null,
 ) {
     fun childNameOf(task: Task): String = childNames[task.anakId] ?: "Anak tidak dikenal"
 
+    /**
+     * True when the signed-in volunteer authored [task] (or when no session id is bound in tests).
+     * Only the author may edit, cancel, or stop a task under RLS `tugas_update`.
+     */
+    fun isMine(task: Task): Boolean =
+        currentVolunteerId == null || task.relawanId == currentVolunteerId
+
+    fun authorLabelOf(task: Task): String? {
+        if (currentVolunteerId == null) return null
+        if (task.relawanId == currentVolunteerId) return "Oleh Anda"
+        val peer = volunteerNames[task.relawanId]?.takeIf { it.isNotBlank() }
+        return if (peer != null) "Oleh $peer" else "Oleh relawan lain"
+    }
+
+    val selectedChildName: String?
+        get() = selectedAnakId?.let { childNames[it] }
+
+    val filteredPrograms: List<Task>
+        get() = if (selectedAnakId == null) programs else programs.filter { it.anakId == selectedAnakId }
+
     /** Recurring programs first — those are the ones that can be stopped. */
-    val recurringPrograms: List<Task> get() = programs.filter { it.isRecurring }
-    val oneOffTasks: List<Task> get() = programs.filter { !it.isRecurring }
+    val recurringPrograms: List<Task> get() = filteredPrograms.filter { it.isRecurring }
+    val oneOffTasks: List<Task> get() = filteredPrograms.filter { !it.isRecurring }
 }
 
 class ProgramListViewModel(
     private val taskRepository: TaskRepository,
     private val childRepository: ChildRepository,
     private val sessionManager: SessionManager,
+    private val profileRepository: ProfileRepository? = null,
+    initialAnakId: String? = null,
+    private val currentVolunteerIdOverride: String? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ProgramListUiState())
+    private val _uiState = MutableStateFlow(
+        ProgramListUiState(
+            selectedAnakId = initialAnakId,
+            currentVolunteerId = currentVolunteerIdOverride,
+        )
+    )
     val uiState: StateFlow<ProgramListUiState> = _uiState.asStateFlow()
 
-    // No init { refresh() }: ProgramListScreen already calls refresh() from a LaunchedEffect, so
-    // having both meant two network round-trips on every entry.
+    val download = MediaDownloadHandler(viewModelScope)
+
+    fun onChildFilterSelected(anakId: String?) {
+        _uiState.update { it.copy(selectedAnakId = anakId) }
+    }
 
     fun refresh() {
+        val currentUid = currentVolunteerIdOverride ?: if (profileRepository != null) {
+            (sessionManager.state.value as? SessionManager.State.SignedIn)?.profile?.id
+        } else {
+            null
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, error = null, currentVolunteerId = currentUid) }
             runCatching {
-                val programs = taskRepository.programsForCurrentVolunteer()
-                val children: List<ChildOption> = childRepository.childrenForCurrentVolunteer()
-                programs to children.associate { it.id to it.nama }
-            }.onSuccess { (programs, names) ->
+                coroutineScope {
+                    val programsDef = async { taskRepository.programsForCurrentVolunteer() }
+                    val childrenDef = async { childRepository.childrenForCurrentVolunteer() }
+                    val volunteersDef = async {
+                        runCatching { profileRepository?.profilesByRoleFull("relawan").orEmpty() }
+                            .getOrDefault(emptyList())
+                    }
+                    Triple(programsDef.await(), childrenDef.await(), volunteersDef.await())
+                }
+            }.onSuccess { (programs, children, volunteers) ->
+                val sortedChildren = children.sortedBy { it.nama.lowercase() }
                 _uiState.update {
                     it.copy(
                         programs = programs,
-                        childNames = names,
-                        today = LocalDate.now(java.time.ZoneId.of("Asia/Makassar")),
+                        children = sortedChildren,
+                        childNames = sortedChildren.associate { c -> c.id to c.nama },
+                        volunteerNames = volunteers.associate { v -> v.id to v.fullName },
+                        currentVolunteerId = currentUid,
+                        today = LocalDate.now(ZoneId.of("Asia/Makassar")),
                         isLoading = false,
                     )
                 }
@@ -84,6 +139,19 @@ class ProgramListViewModel(
         }
     }
 
+    /** Lazily resolves a signed URL for a task's demo media (image or video) only when the card is expanded. */
+    fun ensureDemoUrlLoaded(task: Task) {
+        if (_uiState.value.demoUrls.containsKey(task.id)) return
+        viewModelScope.launch {
+            runCatching { taskRepository.signedDemoUrl(task.mediaPath) }
+                .onSuccess { url ->
+                    _uiState.update { it.copy(demoUrls = it.demoUrls + (task.id to url)) }
+                }
+        }
+    }
+
+    fun demoRef(task: Task): MediaRef = MediaRef(MediaBucket.DEMO, task.mediaPath)
+
     /** Stops a program; from today on it produces no further occurrences. */
     fun stopProgram(tugasId: String) {
         viewModelScope.launch {
@@ -94,7 +162,6 @@ class ProgramListViewModel(
                     refresh()
                 }
                 .onFailure { e ->
-                    // actionError, not error: the list stays on screen.
                     _uiState.update {
                         it.copy(
                             stoppingId = null,
@@ -113,20 +180,16 @@ class ProgramListViewModel(
                 taskRepository.cancelOneOff(task)
                 _uiState.update { it.copy(stoppingId = null) }
                 refresh()
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { _uiState.update { it.copy(stoppingId = null, actionError = ErrorText.of(e, "Gagal membatalkan tugas")) } }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(stoppingId = null, actionError = ErrorText.of(e, "Gagal membatalkan tugas"))
+                }
+            }
         }
     }
 
-    /**
-     * Turns an existing program into a reusable template.
-     *
-     * Cheapest possible path: the demo media is copied `tugas-demo` -> `tugas-template` on the
-     * server, so nothing is downloaded or uploaded from the phone at all.
-     *
-     * `TaskTemplateInsert.from` is what drops anak_id and every date — the split between the
-     * exercise and this particular delivery of it lives there, next to a test, rather than here.
-     */
     fun saveAsTemplate(task: Task, nama: String) {
         val relawanId = (sessionManager.state.value as? SessionManager.State.SignedIn)?.profile?.id
         if (relawanId == null) {
@@ -143,7 +206,6 @@ class ProgramListViewModel(
                     it.copy(savingTemplateFor = null, templateSavedName = nama.trim())
                 }
             }.onFailure { e ->
-                // actionError, not error: the list stays on screen.
                 _uiState.update {
                     it.copy(
                         savingTemplateFor = null,
@@ -159,14 +221,18 @@ class ProgramListViewModel(
     fun dismissActionError() = _uiState.update { it.copy(actionError = null) }
 
     companion object {
-        val Factory: ViewModelProvider.Factory = viewModelFactory {
+        fun factory(initialAnakId: String? = null): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 ProgramListViewModel(
                     taskRepository = ServiceLocator.taskRepository,
                     childRepository = ServiceLocator.childRepository,
                     sessionManager = ServiceLocator.sessionManager,
+                    profileRepository = ServiceLocator.profileRepository,
+                    initialAnakId = initialAnakId,
                 )
             }
         }
+
+        val Factory: ViewModelProvider.Factory = factory(null)
     }
 }

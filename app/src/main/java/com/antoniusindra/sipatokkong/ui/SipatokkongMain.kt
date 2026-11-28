@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -38,6 +40,7 @@ import com.antoniusindra.sipatokkong.core.auth.SessionManager
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
 import com.antoniusindra.sipatokkong.core.push.PUSH_LOG_TAG
 import com.antoniusindra.sipatokkong.data.model.UserRole
+import com.antoniusindra.sipatokkong.ui.admin.AnakKunjunganScreen
 import com.antoniusindra.sipatokkong.ui.admin.CreateAccountScreen
 import com.antoniusindra.sipatokkong.ui.admin.CreateChildScreen
 import com.antoniusindra.sipatokkong.ui.admin.EditAccountScreen
@@ -45,7 +48,9 @@ import com.antoniusindra.sipatokkong.ui.admin.EditChildScreen
 import com.antoniusindra.sipatokkong.ui.admin.ManageAccountsScreen
 import com.antoniusindra.sipatokkong.ui.admin.ManageChildrenScreen
 import com.antoniusindra.sipatokkong.ui.admin.RekapAbsensiScreen
+import com.antoniusindra.sipatokkong.ui.admin.RelawanKunjunganScreen
 import com.antoniusindra.sipatokkong.ui.auth.login.LoginScreen
+import com.antoniusindra.sipatokkong.ui.auth.reset.ResetPasswordScreen
 import com.antoniusindra.sipatokkong.ui.components.NotificationPermissionEffect
 import com.antoniusindra.sipatokkong.ui.feedback.CreateFeedbackScreen
 import com.antoniusindra.sipatokkong.ui.feedback.FeedbackListScreen
@@ -63,6 +68,7 @@ import com.antoniusindra.sipatokkong.ui.volunteer.TaskSubmissionsScreen
 import com.antoniusindra.sipatokkong.ui.volunteer.TemplateListScreen
 import com.antoniusindra.sipatokkong.ui.volunteer.VolunteerHomeScreen
 import com.antoniusindra.sipatokkong.ui.volunteer.VolunteerHomeViewModel
+import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -72,6 +78,13 @@ fun SipatokkongMain(
     /** A route a tapped notification asked for, or null. Defaulted so this stays additive. */
     pendingRoute: String? = null,
     onRouteConsumed: () -> Unit = {},
+    /**
+     * True when launched from a `sipatokkong://auth/reset` recovery link. Held outside the NavHost
+     * so `SessionManager` transitioning `SignedOut -> SignedIn` upon importing the recovery token
+     * does not pop the reset screen via `popUpTo(0)` and dump the user onto the home dashboard.
+     */
+    inPasswordRecovery: Boolean = false,
+    onRecoveryFinished: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val sessionManager = ServiceLocator.sessionManager
@@ -92,7 +105,8 @@ fun SipatokkongMain(
     // effect fired on every SignedIn *emission*, not on transitions.
     var routedRoot by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(resolved) {
+    LaunchedEffect(resolved, inPasswordRecovery) {
+        if (inPasswordRecovery) return@LaunchedEffect
         val target = resolved ?: return@LaunchedEffect
         if (graphStart == null) {
             graphStart = target
@@ -100,6 +114,8 @@ fun SipatokkongMain(
             return@LaunchedEffect
         }
         if (target == routedRoot) return@LaunchedEffect
+        // Ensure NavHost has attached its graph (e.g. right after leaving inPasswordRecovery).
+        navController.currentBackStackEntryFlow.first()
         routedRoot = target
         // popUpTo(0) stays, and is still right: this now runs only on a genuine root change — a
         // sign-out, or someone else signing in on a shared phone — where the previous user's stack
@@ -138,6 +154,13 @@ fun SipatokkongMain(
     // onNewIntent, long after the graph exists.
     LaunchedEffect(pendingRoute, sessionState) {
         val route = pendingRoute ?: return@LaunchedEffect
+        if (route == "reset_password" && sessionState !is SessionManager.State.Loading) {
+            navController.currentBackStackEntryFlow.first()
+            runCatching { navController.navigate(route) }
+                .onFailure { Log.w(PUSH_LOG_TAG, "rute '$route' gagal dibuka: ${it.message}") }
+            onRouteConsumed()
+            return@LaunchedEffect
+        }
         when (sessionState) {
             is SessionManager.State.SignedIn -> {
                 navController.currentBackStackEntryFlow.first()
@@ -163,6 +186,16 @@ fun SipatokkongMain(
     // permission dialog arrives before the user knows what the app is and gets denied by reflex.
     if (sessionState is SessionManager.State.SignedIn) {
         NotificationPermissionEffect()
+    }
+
+    if (inPasswordRecovery) {
+        val hasAuthSession = sessionState is SessionManager.State.SignedIn ||
+            ServiceLocator.supabase.auth.currentSessionOrNull() != null
+        ResetPasswordScreen(
+            isSessionReady = hasAuthSession,
+            onDone = onRecoveryFinished,
+        )
+        return
     }
 
     val start = graphStart
@@ -200,17 +233,27 @@ fun SipatokkongMain(
             is SessionManager.State.Loading,
             is SessionManager.State.SignedIn,
             is SessionManager.State.SignedOut -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Image(
-                            painter = painterResource(id = R.drawable.logo_sipatokkong),
-                            contentDescription = null,
-                            modifier = Modifier.size(120.dp)
-                        )
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(top = 24.dp)
-                        )
-                    }
+                // Seamless continuation of Theme.Sipatokkong.Splash (#F7F7F7 + centered logo) if
+                // a slow network ever exceeds SPLASH_MAX_HOLD_MS, avoiding a jarring second splash.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFFF7F7F7)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.logo_sipatokkong),
+                        contentDescription = null,
+                        modifier = Modifier.size(160.dp),
+                    )
+                    CircularProgressIndicator(
+                        color = com.antoniusindra.sipatokkong.ui.theme.BrandTeal,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 72.dp)
+                            .size(28.dp),
+                    )
                 }
             }
         }
@@ -246,6 +289,16 @@ fun SipatokkongMain(
                 composable("login") {
                     LoginScreen(onLoginSuccess = {})
                 }
+                composable("reset_password") {
+                    ResetPasswordScreen(
+                        onDone = {
+                            if (!navController.popBackStack()) {
+                                val fallback = SessionRouting.startRoute(sessionState) ?: "login"
+                                navController.navigate(fallback) { popUpTo(0) { inclusive = true } }
+                            }
+                        }
+                    )
+                }
                 composable("admin_home") {
                     val signedInState = sessionState as? SessionManager.State.SignedIn
                     if (signedInState != null) {
@@ -257,7 +310,12 @@ fun SipatokkongMain(
                             onManageOrangtua = { navController.navigate("manage_orangtua") },
                             onManageRelawan = { navController.navigate("manage_relawan") },
                             onManageAnak = { navController.navigate("manage_anak") },
-                            onRekapAbsensi = { navController.navigate("rekap_absensi") },
+                            onOpenRelawanKunjungan = { id, from, to ->
+                                navController.navigate("relawan_kunjungan/$id?from=$from&to=$to")
+                            },
+                            onOpenAnakKunjungan = { id, from, to ->
+                                navController.navigate("anak_kunjungan/$id?from=$from&to=$to")
+                            },
                             onLogout = {
                                 scope.launch {
                                     sessionManager.signOut()
@@ -374,6 +432,7 @@ fun SipatokkongMain(
                         role = UserRole.ORANGTUA,
                         onBack = { navController.popBackStack() },
                         onEdit = { id -> navController.navigate("edit_akun/$id") },
+                        onCreate = { navController.navigate("create_orangtua") },
                     )
                 }
                 composable("manage_relawan") {
@@ -381,12 +440,14 @@ fun SipatokkongMain(
                         role = UserRole.RELAWAN,
                         onBack = { navController.popBackStack() },
                         onEdit = { id -> navController.navigate("edit_akun/$id") },
+                        onCreate = { navController.navigate("create_relawan") },
                     )
                 }
                 composable("manage_anak") {
                     ManageChildrenScreen(
                         onBack = { navController.popBackStack() },
                         onEdit = { id -> navController.navigate("edit_anak/$id") },
+                        onCreate = { navController.navigate("create_anak") },
                     )
                 }
                 composable("edit_akun/{profileId}") { backStackEntry ->
@@ -432,7 +493,7 @@ fun SipatokkongMain(
                             onOpenPrograms = { navController.navigate("volunteer_programs") },
                             onOpenTemplates = { navController.navigate("volunteer_templates") },
                             onOpenChild = { id ->
-                                navController.navigate("create_program_ajar?anakId=$id")
+                                navController.navigate("volunteer_programs?anakId=$id")
                             },
                             onCatatKunjungan = { navController.navigate("create_presensi") },
                             onOpenNotifications = { navController.navigate("relawan_notifications") },
@@ -463,11 +524,29 @@ fun SipatokkongMain(
                 composable("edit_program/{taskId}") { entry ->
                     CreateTaskScreen(onBack = { navController.popBackStack() }, editTaskId = entry.arguments?.getString("taskId"))
                 }
-                composable("volunteer_programs") {
+                composable(
+                    route = "volunteer_programs?anakId={anakId}",
+                    arguments = listOf(
+                        navArgument("anakId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                    ),
+                ) { entry ->
+                    val filterAnakId = entry.arguments?.getString("anakId")
                     ProgramListScreen(
+                        initialAnakId = filterAnakId,
                         onEditProgram = { navController.navigate("edit_program/$it") },
                         onBack = { navController.popBackStack() },
                         onCreateProgram = { navController.navigate("create_program_ajar") },
+                        onCreateProgramForChild = { selectedAnakId ->
+                            if (selectedAnakId != null) {
+                                navController.navigate("create_program_ajar?anakId=$selectedAnakId")
+                            } else {
+                                navController.navigate("create_program_ajar")
+                            }
+                        },
                     )
                 }
                 composable("volunteer_templates") {
@@ -503,7 +582,63 @@ fun SipatokkongMain(
                     )
                 }
                 composable("rekap_absensi") {
-                    RekapAbsensiScreen(onBack = { navController.popBackStack() })
+                    RekapAbsensiScreen(
+                        onBack = { navController.popBackStack() },
+                        onDetail = { id, from, to ->
+                            navController.navigate("relawan_kunjungan/$id?from=$from&to=$to")
+                        },
+                        onChildDetail = { id, from, to ->
+                            navController.navigate("anak_kunjungan/$id?from=$from&to=$to")
+                        },
+                    )
+                }
+                composable(
+                    route = "anak_kunjungan/{anakId}?from={from}&to={to}",
+                    arguments = listOf(
+                        navArgument("anakId") { type = NavType.StringType },
+                        navArgument("from") { type = NavType.StringType },
+                        navArgument("to") { type = NavType.StringType },
+                    ),
+                ) { backStackEntry ->
+                    val id = backStackEntry.arguments?.getString("anakId")
+                    val from = backStackEntry.arguments?.getString("from")
+                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        ?: LocalDate.now().withDayOfMonth(1)
+                    val to = backStackEntry.arguments?.getString("to")
+                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        ?: LocalDate.now()
+                    if (id != null) {
+                        AnakKunjunganScreen(
+                            anakId = id,
+                            from = from,
+                            to = to,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+                composable(
+                    route = "relawan_kunjungan/{relawanId}?from={from}&to={to}",
+                    arguments = listOf(
+                        navArgument("relawanId") { type = NavType.StringType },
+                        navArgument("from") { type = NavType.StringType },
+                        navArgument("to") { type = NavType.StringType },
+                    ),
+                ) { backStackEntry ->
+                    val id = backStackEntry.arguments?.getString("relawanId")
+                    val from = backStackEntry.arguments?.getString("from")
+                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        ?: LocalDate.now().withDayOfMonth(1)
+                    val to = backStackEntry.arguments?.getString("to")
+                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        ?: LocalDate.now()
+                    if (id != null) {
+                        RelawanKunjunganScreen(
+                            relawanId = id,
+                            from = from,
+                            to = to,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
                 composable("create_presensi") {
                     CreatePresensiScreen(onBack = { navController.popBackStack() })

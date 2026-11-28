@@ -41,6 +41,10 @@ fun CreateTaskUiState.applyTemplate(
         mediaUri = null,
         mediaName = null,
         mediaKind = MediaKind.entries.firstOrNull { it.dbValue == template.mediaKind },
+        rawSizeBytes = null,
+        isPickedMp4 = false,
+        mediaError = null,
+        mediaToastEvent = null,
         templateMediaPath = template.mediaPath,
         templateMediaLabel = template.nama,
 

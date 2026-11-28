@@ -1,13 +1,16 @@
 package com.antoniusindra.sipatokkong.ui.volunteer
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.ContentCopy
@@ -35,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -53,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -214,36 +220,82 @@ private fun VolunteerBeranda(
 
         VolunteerSummaryCard(ui = ui, onRetry = onRetry)
 
-        ActionCard(
-            icon = Icons.Filled.Add,
-            title = "Buat Program Ajar",
-            description = "Susun tugas terapi baru untuk anak binaan Anda.",
-            onClick = onCreateProgram,
-        )
-        ActionCard(
-            icon = Icons.Filled.ContentCopy,
-            title = "Pakai Template",
-            description = "Mulai dari latihan yang sudah pernah dibuat, tanpa unggah ulang media.",
-            onClick = onOpenTemplates,
-        )
-        ActionCard(
-            icon = Icons.AutoMirrored.Filled.Assignment,
-            title = "Program Ajar Saya",
-            description = "Lihat program yang berjalan dan hentikan bila perlu.",
-            onClick = onOpenPrograms,
-        )
-        ActionCard(
-            icon = Icons.AutoMirrored.Filled.Assignment, // use matching assign icon or child icon
-            title = "Pantau Tugas Anak",
-            description = "Lihat hasil pengerjaan tugas oleh orang tua dan beri masukan.",
-            onClick = onOpenSubmissions,
-        )
-        ActionCard(
-            icon = Icons.Filled.EventAvailable,
-            title = "Catat Kunjungan",
-            description = "Catat presensi kunjungan rumah beserta foto buktinya.",
-            onClick = onCatatKunjungan,
-        )
+        // Minimalist quick actions: primary "+ Buat Program" paired with "Template",
+        // plus a single compact 3-tile row so "Anak Binaan Saya" stays visible above the fold.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onCreateProgram,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrandTeal,
+                    contentColor = Color.White,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1.35f)
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Buat Program",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onOpenTemplates,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BrandTeal.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.White,
+                    contentColor = BrandTeal,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Template",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            QuickShortcutTile(
+                icon = Icons.AutoMirrored.Filled.Assignment,
+                label = "Semua Tugas",
+                onClick = onOpenPrograms,
+                modifier = Modifier.weight(1f),
+            )
+            QuickShortcutTile(
+                icon = Icons.AutoMirrored.Filled.FactCheck,
+                label = "Pantau Setoran",
+                onClick = onOpenSubmissions,
+                modifier = Modifier.weight(1f),
+            )
+            QuickShortcutTile(
+                icon = Icons.Filled.EventAvailable,
+                label = "Kunjungan",
+                onClick = onCatatKunjungan,
+                modifier = Modifier.weight(1f),
+            )
+        }
 
         // Hidden when there are none: the summary card above already says "Belum ada anak yang
         // ditugaskan kepada Anda.", so a second empty state here would only repeat it.
@@ -368,38 +420,47 @@ private fun Metric(value: String, label: String) {
  * its colour from the wallpaper under dynamic colour.
  */
 @Composable
-private fun ActionCard(
+private fun QuickShortcutTile(
     icon: ImageVector,
-    title: String,
-    description: String,
+    label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
-                modifier = Modifier.size(48.dp).background(IconBoxBg, RoundedCornerShape(14.dp)),
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(IconBoxBg, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = BrandTeal)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MutedText,
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = BrandTeal,
+                    modifier = Modifier.size(20.dp),
                 )
             }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

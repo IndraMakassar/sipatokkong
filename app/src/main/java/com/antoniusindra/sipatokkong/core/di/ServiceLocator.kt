@@ -2,6 +2,7 @@ package com.antoniusindra.sipatokkong.core.di
 
 import android.content.Context
 import com.antoniusindra.sipatokkong.core.auth.SessionManager
+import com.antoniusindra.sipatokkong.core.export.AdminReportExporter
 import com.antoniusindra.sipatokkong.core.push.PushRegistrar
 import com.antoniusindra.sipatokkong.core.supabase.SupabaseModule
 import com.antoniusindra.sipatokkong.data.repository.ChildRepository
@@ -64,6 +65,16 @@ object ServiceLocator {
     val presensiRepository: PresensiRepository by lazy { PresensiRepository(supabase) }
 
     val notificationRepository: NotificationRepository by lazy { NotificationRepository(supabase) }
+
+    val adminReportExporter: AdminReportExporter by lazy {
+        AdminReportExporter(
+            profileRepository = profileRepository,
+            childRepository = childRepository,
+            presensiRepository = presensiRepository,
+            taskRepository = taskRepository,
+            feedbackRepository = feedbackRepository,
+        )
+    }
 
     /** Keeps `push_tokens` in step with the signed-in user. See [PushRegistrar] for the two rules. */
     val pushRegistrar: PushRegistrar by lazy { PushRegistrar(supabase, sessionManager) }

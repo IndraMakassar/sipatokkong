@@ -56,7 +56,7 @@ class HistoryProgramUiTest {
         fail=false
         compose.onNodeWithText("Coba Lagi").performClick()
         compose.waitUntil(5000) { vm.uiState.value.rows.isNotEmpty() }
-        compose.onNodeWithText("2025-01-01").assertIsDisplayed()
+        compose.onNodeWithText("01 Jan 2025", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Latihan lama").performClick()
         compose.runOnIdle { assertEquals("completion-old",opened) }
         compose.onNodeWithText("Dari awal").performClick()
@@ -82,10 +82,10 @@ class HistoryProgramUiTest {
         compose.setContent { SipatokkongTheme { ProgramListScreen({}, {}, viewModel=vm) } }
         compose.waitUntil(5000) { !vm.uiState.value.isLoading }
         compose.onNodeWithText("Latihan lama").performClick()
-        compose.onNodeWithText("Batalkan tugas").performScrollTo().performClick()
+        compose.onNodeWithText("Batalkan").performScrollTo().performClick()
         compose.onNodeWithText("Batalkan tugas?").assertIsDisplayed()
         assertFalse(calls.contains("cancel_one_off"))
-        compose.onAllNodesWithText("Batalkan tugas").onLast().performClick()
+        compose.onNodeWithText("Batalkan tugas").performClick()
         compose.waitUntil(5000) { vm.uiState.value.programs.firstOrNull()?.cancelledAt != null }
         compose.onNodeWithText("Dibatalkan").assertIsDisplayed()
         compose.onNodeWithText("Edit").assertDoesNotExist()

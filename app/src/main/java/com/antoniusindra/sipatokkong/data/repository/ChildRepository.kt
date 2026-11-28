@@ -6,6 +6,7 @@ import com.antoniusindra.sipatokkong.data.model.ChildInsert
 import com.antoniusindra.sipatokkong.data.model.ChildOption
 import com.antoniusindra.sipatokkong.data.model.ChildUpdate
 import com.antoniusindra.sipatokkong.data.model.ChildVolunteerInsert
+import com.antoniusindra.sipatokkong.data.model.ChildVolunteerPair
 import com.antoniusindra.sipatokkong.data.model.ChildVolunteerRow
 import com.antoniusindra.sipatokkong.data.model.InsertedId
 import io.github.jan.supabase.SupabaseClient
@@ -79,6 +80,20 @@ class ChildRepository(private val client: SupabaseClient) {
         client.postgrest.from("anak_relawan")
             .insert(ChildVolunteerInsert(anakId = anakId, relawanId = relawanId))
     }
+
+    /** Admin-only: assign multiple volunteers to a child in a single round-trip. */
+    suspend fun assignVolunteers(anakId: String, relawanIds: Collection<String>) {
+        val unique = relawanIds.distinct()
+        if (unique.isEmpty()) return
+        client.postgrest.from("anak_relawan")
+            .insert(unique.map { id -> ChildVolunteerInsert(anakId = anakId, relawanId = id) })
+    }
+
+    /** Admin: all child-to-volunteer assignments in one query (avoids N+1 on ManageChildrenScreen). */
+    suspend fun allChildVolunteerPairs(): List<ChildVolunteerPair> =
+        client.postgrest.from("anak_relawan")
+            .select(columns = Columns.list("anak_id", "relawan_id"))
+            .decodeList<ChildVolunteerPair>()
 
     /**
      * Admin: every child, active or not, for the manage screen.

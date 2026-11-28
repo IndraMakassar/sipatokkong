@@ -126,6 +126,13 @@ fun CreateTaskScreen(
         }
     }
 
+    LaunchedEffect(ui.mediaToastEvent) {
+        ui.mediaToastEvent?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            viewModel.consumeMediaToast()
+        }
+    }
+
     LaunchedEffect(ui.isSuccess) {
         if (ui.isSuccess) {
             // A template failure still leaves a created program, so say what actually happened
@@ -257,7 +264,18 @@ fun CreateTaskScreen(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                     )
                 },
+                formatHint = com.antoniusindra.sipatokkong.core.media.MediaUploadLimits.IMAGE_AND_VIDEO_HINT,
+                errorText = ui.mediaError,
+                uploadStage = ui.uploadStage,
+                uploadProgress = ui.uploadProgress,
             )
+            if (ui.hasMedia) {
+                Text(
+                    text = com.antoniusindra.sipatokkong.core.media.MediaUploadLimits.IMAGE_AND_VIDEO_HINT,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedText,
+                )
+            }
 
             // ---- Prioritas ----
             SectionLabel("Prioritas")
@@ -271,8 +289,8 @@ fun CreateTaskScreen(
                 }
             }
 
-            // ---- Alat bantu ----
-            SectionLabel("Alat Bantu (opsional)")
+            // ---- Media dukung ----
+            SectionLabel("Media Dukung (opsional)")
             AlatBantuDropdown(
                 query = ui.aidQuery,
                 selected = ui.aidSelected,
@@ -459,10 +477,15 @@ fun CreateTaskScreen(
             ) {
                 if (ui.isSubmitting) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
+                    ui.uploadStage?.let { stage ->
+                        Spacer(Modifier.size(10.dp))
+                        val pct = ui.uploadProgress?.let { " ${(it * 100).toInt().coerceIn(0, 100)}%" }.orEmpty()
+                        Text("$stage$pct", maxLines = 1)
+                    }
                 } else {
                     Text("Simpan Program Ajar")
                 }
@@ -543,8 +566,8 @@ private fun AlatBantuDropdown(
             value = query,
             // Typing never routes through onExpandedChange, so the menu must be reopened by hand.
             onValueChange = { expanded = true; onQueryChange(it) },
-            label = { Text("Alat Bantu") },
-            placeholder = { Text("Cari, atau ketik alat baru") },
+            label = { Text("Media Dukung") },
+            placeholder = { Text("Cari, atau ketik media dukung baru") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
@@ -577,7 +600,7 @@ private fun AlatBantuDropdown(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            "Tambah \"$addable\" sebagai alat bantu baru",
+                            "Tambah \"$addable\" sebagai media dukung baru",
                             color = MaterialTheme.colorScheme.primary,
                         )
                     },
@@ -602,7 +625,7 @@ private fun AlatBantuDropdown(
             }
             matches.forEach { AidMenuRow(it, checked = false, onToggle = onToggle) }
             if (selected.isEmpty() && matches.isEmpty() && addable == null) {
-                AidMenuHeader("Tidak ada alat bantu yang cocok")
+                AidMenuHeader("Tidak ada media dukung yang cocok")
             }
         }
     }

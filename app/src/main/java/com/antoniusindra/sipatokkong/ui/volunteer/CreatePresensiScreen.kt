@@ -1,6 +1,11 @@
 package com.antoniusindra.sipatokkong.ui.volunteer
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,28 +51,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.antoniusindra.sipatokkong.core.media.CameraUriManager
+import com.antoniusindra.sipatokkong.core.media.MediaUploadLimits
 import com.antoniusindra.sipatokkong.data.model.MediaKind
+import com.antoniusindra.sipatokkong.ui.components.MediaPickerBox
 import com.antoniusindra.sipatokkong.ui.theme.AppBackground
 import com.antoniusindra.sipatokkong.ui.theme.BrandTeal
 import com.antoniusindra.sipatokkong.ui.theme.MutedText
 import com.antoniusindra.sipatokkong.ui.theme.StatusRedBg
 import com.antoniusindra.sipatokkong.ui.theme.StatusRedText
-import com.antoniusindra.sipatokkong.ui.components.MediaPickerBox
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * "Catat Kunjungan" — the volunteer's attendance form.
- *
- * A form rather than a one-tap check-in: a visit is only useful to the foundation alongside what
- * happened during it, so the child, the date, a session note and a proof photo are captured in one
- * pass. The photo is required and is compressed before upload — the `presensi` bucket caps objects
- * at 6 MB and accepts images only.
- *
- * Form building blocks (`SectionLabel`, `ChildDropdown`, `DeadlineField`, `MediaPickerBox`) are
- * imported from `CreateTaskScreen` rather than copied; they were made `internal` for this.
- */
+@SuppressLint("MissingPermission")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePresensiScreen(
@@ -75,6 +77,8 @@ fun CreatePresensiScreen(
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
+    var isLocating by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.isSuccess) {
         if (ui.isSuccess) {
@@ -90,6 +94,73 @@ fun CreatePresensiScreen(
     ) { success ->
         if (success) {
             tempUri?.let { viewModel.onFotoPicked(it) }
+        }
+    }
+
+    /**
+     * Resolves a GPS fix with a bounded 5-second timeout so an indoor home visit with weak GPS
+     * never leaves the volunteer stuck on a spinner.
+     */
+    fun captureLocationAndSubmit() {
+        isLocating = true
+        val done = AtomicBoolean(false)
+        val cts = CancellationTokenSource()
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        fun finishWith(lat: Double?, lon: Double?) {
+            if (done.compareAndSet(false, true)) {
+                isLocating = false
+                viewModel.submit(lat, lon)
+            }
+        }
+
+        mainHandler.postDelayed({
+            if (!done.get()) {
+                cts.cancel()
+                finishWith(null, null)
+            }
+        }, 5_000L)
+
+        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
+            .addOnSuccessListener { location ->
+                finishWith(location?.latitude, location?.longitude)
+            }
+            .addOnFailureListener {
+                finishWith(null, null)
+            }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
+            (permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
+        if (granted) {
+            captureLocationAndSubmit()
+        } else {
+            viewModel.submit()
+        }
+    }
+
+    fun handleSubmit() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasFine || hasCoarse) {
+            captureLocationAndSubmit()
+        } else {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
         }
     }
 
@@ -164,7 +235,6 @@ fun CreatePresensiScreen(
             MediaPickerBox(
                 hasMedia = ui.fotoUri != null,
                 previewUrl = ui.fotoUri,
-                // Always an image: the bucket rejects video, and everything is re-encoded to JPEG.
                 mediaKind = MediaKind.IMAGE.takeIf { ui.fotoUri != null },
                 mediaName = null,
                 onPick = {
@@ -173,7 +243,16 @@ fun CreatePresensiScreen(
                     cameraLauncher.launch(uri)
                 },
                 emptyPrompt = "Ketuk untuk ambil foto",
-                formatHint = "Foto dikecilkan otomatis sebelum diunggah",
+                formatHint = MediaUploadLimits.IMAGE_ONLY_HINT,
+            )
+            Text(
+                text = if (ui.fotoUri != null) {
+                    MediaUploadLimits.IMAGE_ONLY_HINT + " Lokasi GPS dicatat otomatis bila diizinkan."
+                } else {
+                    "Lokasi GPS dicatat otomatis bila diizinkan."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedText,
             )
 
             ui.error?.let { message ->
@@ -191,9 +270,10 @@ fun CreatePresensiScreen(
                 }
             }
 
+            val busy = ui.isSubmitting || isLocating
             Button(
-                onClick = viewModel::submit,
-                enabled = ui.canSubmit,
+                onClick = ::handleSubmit,
+                enabled = ui.canSubmit && !isLocating,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BrandTeal,
@@ -201,14 +281,17 @@ fun CreatePresensiScreen(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (ui.isSubmitting) {
+                if (busy) {
                     CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Menyimpan...", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isLocating) "Mengambil lokasi..." else "Menyimpan...",
+                        fontWeight = FontWeight.Bold,
+                    )
                 } else {
                     Text("Simpan Kunjungan", fontWeight = FontWeight.Bold)
                 }

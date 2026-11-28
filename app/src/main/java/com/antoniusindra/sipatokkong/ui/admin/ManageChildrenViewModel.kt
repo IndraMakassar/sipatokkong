@@ -10,6 +10,8 @@ import com.antoniusindra.sipatokkong.core.util.ErrorText
 import com.antoniusindra.sipatokkong.data.model.Child
 import com.antoniusindra.sipatokkong.data.repository.ChildRepository
 import com.antoniusindra.sipatokkong.data.repository.ProfileRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +22,10 @@ data class ManageChildrenUiState(
     val children: List<Child> = emptyList(),
     /** orangtua_id -> nama orang tua, for the subtitle on each row. */
     val parentNames: Map<String, String> = emptyMap(),
+    /** relawan_id -> nama relawan, including deactivated profiles so historical links stay readable. */
+    val volunteerNames: Map<String, String> = emptyMap(),
+    /** anak_id -> list of assigned relawan_ids. */
+    val volunteerIdsByChild: Map<String, List<String>> = emptyMap(),
     val query: String = "",
     val isLoading: Boolean = true,
     val error: String? = null,
@@ -30,11 +36,22 @@ data class ManageChildrenUiState(
             if (q.isEmpty()) return children
             return children.filter { child ->
                 child.nama.contains(q, ignoreCase = true) ||
-                    parentNames[child.orangtuaId]?.contains(q, ignoreCase = true) == true
+                    parentNames[child.orangtuaId]?.contains(q, ignoreCase = true) == true ||
+                    volunteerNamesOf(child).any { it.contains(q, ignoreCase = true) }
             }
         }
 
-    fun parentNameOf(child: Child): String = parentNames[child.orangtuaId] ?: "Orang tua tidak dikenal"
+    fun parentNameOf(child: Child): String =
+        parentNames[child.orangtuaId] ?: "Orang tua tidak dikenal"
+
+    fun volunteerNamesOf(child: Child): List<String> =
+        volunteerIdsByChild[child.id]
+            .orEmpty()
+            .mapNotNull { id -> volunteerNames[id]?.takeIf { it.isNotBlank() } }
+            .sortedBy { it.lowercase() }
+
+    fun volunteerSummaryOf(child: Child): String =
+        volunteerNamesOf(child).joinToString(", ").ifBlank { "Belum ditugaskan" }
 }
 
 class ManageChildrenViewModel(
@@ -55,13 +72,27 @@ class ManageChildrenViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
-                // profilesByRoleFull (not profilesByRole) so deactivated parents still resolve to a name.
-                val children = childRepository.allChildren()
-                val parents = profileRepository.profilesByRoleFull("orangtua")
-                children to parents.associate { it.id to it.fullName }
-            }.onSuccess { (children, names) ->
+                coroutineScope {
+                    val childrenDef = async { childRepository.allChildren() }
+                    val parentsDef = async { profileRepository.profilesByRoleFull("orangtua") }
+                    val volunteersDef = async { profileRepository.profilesByRoleFull("relawan") }
+                    val pairsDef = async { childRepository.allChildVolunteerPairs() }
+                    LoadedData(
+                        children = childrenDef.await(),
+                        parents = parentsDef.await().associate { it.id to it.fullName },
+                        volunteers = volunteersDef.await().associate { it.id to it.fullName },
+                        byChild = pairsDef.await().groupBy({ it.anakId }, { it.relawanId }),
+                    )
+                }
+            }.onSuccess { data ->
                 _uiState.update {
-                    it.copy(children = children, parentNames = names, isLoading = false)
+                    it.copy(
+                        children = data.children,
+                        parentNames = data.parents,
+                        volunteerNames = data.volunteers,
+                        volunteerIdsByChild = data.byChild,
+                        isLoading = false,
+                    )
                 }
             }.onFailure { e ->
                 _uiState.update {
@@ -70,6 +101,13 @@ class ManageChildrenViewModel(
             }
         }
     }
+
+    private data class LoadedData(
+        val children: List<Child>,
+        val parents: Map<String, String>,
+        val volunteers: Map<String, String>,
+        val byChild: Map<String, List<String>>,
+    )
 
     companion object {
         val Factory: ViewModelProvider.Factory = viewModelFactory {

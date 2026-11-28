@@ -7,18 +7,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +53,88 @@ fun LoginScreen(
         if (uiState.isSuccess) {
             onLoginSuccess()
         }
+    }
+
+    if (uiState.showForgotDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissForgotPassword,
+            title = { Text("Lupa Password?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Jika Anda memakai email aktif, kirim tautan pemulihan password ke email Anda:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+
+                    OutlinedTextField(
+                        value = uiState.resetEmail,
+                        onValueChange = viewModel::onResetEmailChange,
+                        label = { Text("Email Akun") },
+                        singleLine = true,
+                        enabled = !uiState.isSendingReset,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (uiState.resetError != null) {
+                        Text(
+                            text = uiState.resetError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+
+                    if (uiState.resetSentMessage != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = uiState.resetSentMessage!!,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Tidak bisa membuka email?",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Silakan hubungi Admin Yayasan Klub Belajar Sipatokkong. " +
+                            "Admin dapat langsung membuatkan password baru untuk akun Anda.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::sendResetEmail,
+                    enabled = !uiState.isSendingReset,
+                ) {
+                    if (uiState.isSendingReset) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Kirim Link Email", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissForgotPassword,
+                    enabled = !uiState.isSendingReset,
+                ) {
+                    Text("Tutup")
+                }
+            },
+        )
     }
 
     Scaffold { innerPadding ->
@@ -102,6 +189,13 @@ fun LoginScreen(
                 isError = uiState.error != null
             )
 
+            TextButton(
+                onClick = viewModel::openForgotPassword,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("Lupa Password?")
+            }
+
             if (uiState.error != null) {
                 Text(
                     text = uiState.error!!,
@@ -113,7 +207,7 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Button(
                 onClick = viewModel::login,

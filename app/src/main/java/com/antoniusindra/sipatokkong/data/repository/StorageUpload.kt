@@ -1,7 +1,10 @@
 package com.antoniusindra.sipatokkong.data.repository
 
 import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.storage.UploadStatus
 import io.github.jan.supabase.storage.storage
+import io.github.jan.supabase.storage.uploadAsFlow
+import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 
@@ -20,9 +23,33 @@ internal suspend fun SupabaseClient.uploadChildMedia(
     bytes: ByteArray,
     ext: String,
 ): String {
-    val now = LocalDate.now()
-    val month = now.monthValue.toString().padStart(2, '0')
-    val path = "$anakId/${now.year}/$month/${UUID.randomUUID()}.$ext"
+    val path = childMediaPath(anakId, ext)
     storage.from(bucket).upload(path, bytes) { upsert = false }
     return path
+}
+
+/**
+ * Streams a [file] directly to Supabase Storage without loading the entire video into heap memory,
+ * emitting `0f..1f` upload progress via [onProgress].
+ */
+internal suspend fun SupabaseClient.uploadChildMediaFile(
+    bucket: String,
+    anakId: String,
+    file: File,
+    ext: String,
+    onProgress: (Float) -> Unit = {},
+): String {
+    val path = childMediaPath(anakId, ext)
+    storage.from(bucket).uploadAsFlow(path, file) { upsert = false }.collect { status ->
+        if (status is UploadStatus.Progress && status.contentLength > 0L) {
+            onProgress((status.totalBytesSend.toFloat() / status.contentLength).coerceIn(0f, 1f))
+        }
+    }
+    return path
+}
+
+private fun childMediaPath(anakId: String, ext: String): String {
+    val now = LocalDate.now()
+    val month = now.monthValue.toString().padStart(2, '0')
+    return "$anakId/${now.year}/$month/${UUID.randomUUID()}.$ext"
 }

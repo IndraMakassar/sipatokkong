@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
+import com.antoniusindra.sipatokkong.core.net.Connectivity
 import com.antoniusindra.sipatokkong.core.util.ErrorText
 import com.antoniusindra.sipatokkong.data.model.Profile
+import com.antoniusindra.sipatokkong.data.repository.AuthRepository
 import com.antoniusindra.sipatokkong.data.repository.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,17 +30,17 @@ data class EditAccountUiState(
     val isSubmitting: Boolean = false,
     val isSuccess: Boolean = false,
     val error: String? = null,
+    // ---- admin password reset ----
+    val showResetPasswordDialog: Boolean = false,
+    val isResettingPassword: Boolean = false,
+    val resetPasswordError: String? = null,
+    val passwordResetDone: Boolean = false,
 )
 
-/**
- * Edits a single row of `public.profiles`.
- *
- * Email and password are deliberately absent: changing another user's credentials requires the
- * Supabase Admin API with the `service_role` key, which never ships in the APK.
- */
 class EditAccountViewModel(
     private val profileId: String,
     private val profileRepository: ProfileRepository,
+    private val authRepository: AuthRepository = ServiceLocator.authRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditAccountUiState())
@@ -89,6 +91,45 @@ class EditAccountViewModel(
     fun onSpecializationChange(v: String) = _uiState.update { it.copy(specialization = v) }
     fun onActiveChange(v: Boolean) = _uiState.update { it.copy(isActive = v) }
 
+    fun openResetPasswordDialog() = _uiState.update {
+        it.copy(showResetPasswordDialog = true, resetPasswordError = null)
+    }
+
+    fun dismissResetPasswordDialog() {
+        if (_uiState.value.isResettingPassword) return
+        _uiState.update { it.copy(showResetPasswordDialog = false, resetPasswordError = null) }
+    }
+
+    fun consumePasswordResetDone() = _uiState.update { it.copy(passwordResetDone = false) }
+
+    fun resetUserPassword(newPassword: String) {
+        if (!Connectivity.isOnline(ServiceLocator.appContext)) {
+            _uiState.update { it.copy(resetPasswordError = ErrorText.OFFLINE) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isResettingPassword = true, resetPasswordError = null) }
+            runCatching {
+                authRepository.adminResetPassword(profileId, newPassword)
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isResettingPassword = false,
+                        showResetPasswordDialog = false,
+                        passwordResetDone = true,
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(
+                        isResettingPassword = false,
+                        resetPasswordError = ErrorText.of(e, "Gagal mereset password akun"),
+                    )
+                }
+            }
+        }
+    }
+
     fun save() {
         val s = _uiState.value
         val current = s.profile ?: return
@@ -100,7 +141,6 @@ class EditAccountViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, error = null) }
             runCatching {
-                // role and createdBy are carried over untouched.
                 profileRepository.updateProfile(
                     current.copy(
                         fullName = s.fullName.trim(),
@@ -128,6 +168,7 @@ class EditAccountViewModel(
                 EditAccountViewModel(
                     profileId = profileId,
                     profileRepository = ServiceLocator.profileRepository,
+                    authRepository = ServiceLocator.authRepository,
                 )
             }
         }

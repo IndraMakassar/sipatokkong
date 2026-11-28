@@ -5,7 +5,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,12 +53,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,14 +72,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.antoniusindra.sipatokkong.core.media.CameraUriManager
 import com.antoniusindra.sipatokkong.core.media.MediaDownloadState
+import com.antoniusindra.sipatokkong.core.media.rememberCachedImageModel
+import com.antoniusindra.sipatokkong.core.media.rememberVideoThumbnail
 import com.antoniusindra.sipatokkong.core.push.PushPayload
 import com.antoniusindra.sipatokkong.data.model.ChildResponse
 import com.antoniusindra.sipatokkong.data.model.Documentation
 import com.antoniusindra.sipatokkong.data.model.WorkDuration
 import com.antoniusindra.sipatokkong.ui.components.DownloadIconButton
+import com.antoniusindra.sipatokkong.ui.components.ImagePreviewDialog
 import com.antoniusindra.sipatokkong.ui.components.MediaDownloadHost
 import com.antoniusindra.sipatokkong.ui.components.MediaPickerBox
 import com.antoniusindra.sipatokkong.ui.components.RichTextDisplay
+import com.antoniusindra.sipatokkong.ui.components.VideoPlayerDialog
 import com.antoniusindra.sipatokkong.ui.theme.BrandTeal
 import com.antoniusindra.sipatokkong.ui.theme.MutedText
 import java.time.LocalDate
@@ -120,6 +131,12 @@ fun TaskDetailScreen(
         if (completionId != null) viewModel.loadCompletion(completionId)
         else if (tugasId != null) viewModel.load(tugasId, occurrenceDate)
     }
+    LaunchedEffect(ui.proofToastEvent) {
+        ui.proofToastEvent?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            viewModel.consumeProofToast()
+        }
+    }
     LaunchedEffect(ui.isSuccess) {
         if (ui.isSuccess) {
             Toast.makeText(context, "Bukti terkirim, tugas ditandai selesai!", Toast.LENGTH_SHORT).show()
@@ -135,23 +152,32 @@ fun TaskDetailScreen(
     // and a plain remember would come back null with the photo already on disk and unreachable.
     // Same reason CreatePresensiScreen does it.
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var videoCaptureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { success -> if (success) cameraUri?.let { viewModel.onProofPicked(it) } }
+
+    val videoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CaptureVideo()
+    ) { success -> if (success) videoCaptureUri?.let { viewModel.onProofPicked(it) } }
 
     var showSourceChoice by rememberSaveable { mutableStateOf(false) }
 
     if (showSourceChoice) {
         ProofSourceDialog(
             onDismiss = { showSourceChoice = false },
-            onCamera = {
+            onCameraPhoto = {
                 showSourceChoice = false
-                // createTempUri writes into cacheDir/camera, which is the only root file_paths.xml
-                // exports -- anywhere else and FileProvider throws "Failed to find configured root".
                 val uri = CameraUriManager.createTempUri(context)
                 cameraUri = uri
                 cameraLauncher.launch(uri)
+            },
+            onCameraVideo = {
+                showSourceChoice = false
+                val uri = CameraUriManager.createTempVideoUri(context)
+                videoCaptureUri = uri
+                videoLauncher.launch(uri)
             },
             onGallery = {
                 showSourceChoice = false
@@ -184,9 +210,9 @@ fun TaskDetailScreen(
                 SubmitBar(
                     alreadyDone = ui.alreadyDone,
                     cancelled = ui.tugas?.cancelledAt != null,
-                    hasProof = ui.proofUri != null,
                     isSubmitting = ui.isSubmitting,
-                    onPick = { showSourceChoice = true },
+                    uploadStage = ui.uploadStage,
+                    uploadProgress = ui.uploadProgress,
                     onSubmit = viewModel::submit,
                 )
             }
@@ -270,7 +296,7 @@ internal fun DetailBody(
                 val aids = tugas.alatBantuLabels
                 if (aids.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
-                    Text("Alat Bantu", fontWeight = FontWeight.SemiBold, color = MutedText)
+                    Text("Media Dukung", fontWeight = FontWeight.SemiBold, color = MutedText)
                     // verticalArrangement matters: without it, chips that wrap onto a second
                     // line sit flush against the one above. Same values as the FlowRow in
                     // CreateFeedbackScreen so both read alike.
@@ -409,13 +435,23 @@ internal fun DetailBody(
                 hasMedia = ui.proofUri != null,
                 previewUrl = ui.proofUri,
                 mediaKind = ui.proofKind,
-                mediaName = null,
+                mediaName = ui.proofName,
                 onPick = onPickProof,
-                emptyPrompt = "Ketuk untuk ambil foto atau pilih dari galeri",
-                formatHint = "Foto dikecilkan otomatis sebelum diunggah",
+                emptyPrompt = "Ketuk untuk ambil foto/video atau pilih dari galeri",
+                formatHint = com.antoniusindra.sipatokkong.core.media.MediaUploadLimits.IMAGE_AND_VIDEO_HINT,
+                errorText = ui.proofError,
+                uploadStage = ui.uploadStage,
+                uploadProgress = ui.uploadProgress,
             )
+            if (ui.proofUri != null) {
+                Text(
+                    text = com.antoniusindra.sipatokkong.core.media.MediaUploadLimits.IMAGE_AND_VIDEO_HINT,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedText,
+                )
+            }
 
-            if (ui.submitError != null) {
+            if (ui.submitError != null && ui.proofError == null) {
                 Text(ui.submitError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -425,48 +461,125 @@ internal fun DetailBody(
 }
 
 /**
- * The volunteer's demo media, with a download button.
- *
- * There is still no in-app video player. Downloading is what makes a demo video watchable at all:
- * it was mandatory to upload and impossible to view, so the file now goes to the gallery and the
- * phone's own player opens it. The `PlayCircle` icon, dead until now, says so out loud.
+ * The volunteer's demo media, playable directly in-app for videos + downloadable to gallery.
  */
 @Composable
-private fun MediaHero(
+internal fun MediaHero(
     mediaUrl: String?,
     isVideo: Boolean,
     download: MediaDownloadState,
     onDownload: () -> Unit,
 ) {
+    var showPlayer by remember { mutableStateOf(false) }
+    var showImagePreview by remember { mutableStateOf(false) }
+    val videoThumb = rememberVideoThumbnail(mediaUrl.takeIf { isVideo })
+
+    if (showPlayer && isVideo && !mediaUrl.isNullOrBlank()) {
+        VideoPlayerDialog(
+            videoUrl = mediaUrl,
+            title = "Video Demonstrasi",
+            onDismiss = { showPlayer = false },
+        )
+    }
+
+    if (showImagePreview && !isVideo && !mediaUrl.isNullOrBlank()) {
+        ImagePreviewDialog(
+            imageUrl = mediaUrl,
+            title = "Foto Demonstrasi",
+            onDismiss = { showImagePreview = false },
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(200.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF23323A)),
+            .background(Color(0xFF23323A))
+            .then(
+                when {
+                    isVideo && !mediaUrl.isNullOrBlank() -> Modifier.clickable { showPlayer = true }
+                    !isVideo && !mediaUrl.isNullOrBlank() -> Modifier.clickable { showImagePreview = true }
+                    else -> Modifier
+                }
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (mediaUrl != null && !isVideo) {
             AsyncImage(
-                model = mediaUrl,
+                model = rememberCachedImageModel(mediaUrl),
                 contentDescription = "Media demonstrasi",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            Surface(
+                color = Color.Black.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.ZoomIn,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        "Perbesar",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
         }
         if (isVideo) {
+            videoThumb?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Thumbnail video demonstrasi",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.38f))
+                )
+            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    Icons.Filled.PlayCircle,
-                    contentDescription = "Video demonstrasi",
-                    tint = Color.White,
-                    modifier = Modifier.size(64.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Unduh untuk menonton video ini",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (mediaUrl.isNullOrBlank()) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Menyiapkan video...",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.PlayCircle,
+                        contentDescription = "Putar video demonstrasi",
+                        tint = Color.White,
+                        modifier = Modifier.size(64.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Ketuk untuk putar video",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -480,10 +593,7 @@ private fun MediaHero(
 }
 
 /**
- * The proof this parent already sent for this date.
- *
- * `dokumentasi` was write-only until now — uploaded, then gone from the UI forever. Older
- * completions can still have no `dokumentasi_id`, so this section simply does not appear for them.
+ * The proof this parent already sent for this date, playable/zoomable in-app.
  */
 @Composable
 private fun SubmittedProof(
@@ -492,34 +602,102 @@ private fun SubmittedProof(
     download: MediaDownloadState,
     onDownload: () -> Unit,
 ) {
+    val isVideo = proof.mediaKind == "video"
+    var showPlayer by remember { mutableStateOf(false) }
+    var showImagePreview by remember { mutableStateOf(false) }
+    val proofVideoThumb = rememberVideoThumbnail(proofUrl.takeIf { isVideo })
+
+    if (showPlayer && isVideo && !proofUrl.isNullOrBlank()) {
+        VideoPlayerDialog(
+            videoUrl = proofUrl,
+            title = "Video Bukti Pengerjaan",
+            onDismiss = { showPlayer = false },
+        )
+    }
+
+    if (showImagePreview && !isVideo && !proofUrl.isNullOrBlank()) {
+        ImagePreviewDialog(
+            imageUrl = proofUrl,
+            title = "Foto Bukti Pengerjaan",
+            onDismiss = { showImagePreview = false },
+        )
+    }
+
     Text("Bukti yang Anda kirim", fontWeight = FontWeight.Bold, fontSize = 16.sp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(180.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF23323A)),
+            .background(Color(0xFF23323A))
+            .then(
+                when {
+                    isVideo && !proofUrl.isNullOrBlank() -> Modifier.clickable { showPlayer = true }
+                    !isVideo && !proofUrl.isNullOrBlank() -> Modifier.clickable { showImagePreview = true }
+                    else -> Modifier
+                }
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        if (proofUrl != null && proof.mediaKind != "video") {
+        if (proofUrl != null && !isVideo) {
             AsyncImage(
-                model = proofUrl,
+                model = rememberCachedImageModel(proofUrl),
                 contentDescription = "Bukti yang dikirim",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
+            Surface(
+                color = Color.Black.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.ZoomIn,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        "Perbesar",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        } else if (isVideo) {
+            proofVideoThumb?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Thumbnail video bukti",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.38f))
+                )
+            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     Icons.Filled.PlayCircle,
-                    contentDescription = "Video bukti",
+                    contentDescription = "Putar video bukti",
                     tint = Color.White,
                     modifier = Modifier.size(56.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Unduh untuk menonton",
+                    if (!proofUrl.isNullOrBlank()) "Ketuk untuk putar video" else "Menyiapkan video...",
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -581,34 +759,33 @@ private fun ResponseCard(
 @Composable
 private fun ProofSourceDialog(
     onDismiss: () -> Unit,
-    onCamera: () -> Unit,
+    onCameraPhoto: () -> Unit,
+    onCameraVideo: () -> Unit,
     onGallery: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Kirim bukti dari mana?", fontWeight = FontWeight.Bold) },
-        text = { Text("Ambil foto sekarang, atau pilih file yang sudah ada di HP Anda.") },
-        // All three in confirmButton, and dismissButton left unset on purpose. AlertDialog lays the
-        // two slots out side by side on one row, so a full-width Column in one of them squeezes
-        // whatever is in the other -- which is exactly what "Batal" did on the first attempt.
-        //
-        // Stacked full width instead, in reading order, with Batal last and visually quietest. For
-        // this audience three labelled targets down the screen beat two side by side, where the
-        // narrower one is easy to mistake for the answer.
+        text = { Text("Ambil foto atau rekam video sekarang, atau pilih foto/video dari galeri HP Anda.") },
         confirmButton = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = onCamera, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onCameraPhoto, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.PhotoCamera, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
                     Text("Ambil Foto")
                 }
+                Button(onClick = onCameraVideo, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Videocam, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Rekam Video")
+                }
                 OutlinedButton(onClick = onGallery, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
-                    Text("Pilih dari Galeri")
+                    Text("Pilih Foto / Video dari Galeri")
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Batal")
@@ -622,9 +799,9 @@ private fun ProofSourceDialog(
 private fun SubmitBar(
     alreadyDone: Boolean,
     cancelled: Boolean,
-    hasProof: Boolean,
     isSubmitting: Boolean,
-    onPick: () -> Unit,
+    uploadStage: String?,
+    uploadProgress: Float?,
     onSubmit: () -> Unit,
 ) {
     Surface(shadowElevation = 8.dp, color = Color.White) {
@@ -637,17 +814,20 @@ private fun SubmitBar(
                     .height(52.dp),
             ) {
                 when {
-                    isSubmitting -> CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
+                    isSubmitting -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        uploadStage?.let { stage ->
+                            Spacer(Modifier.size(10.dp))
+                            val pct = uploadProgress?.let { " ${(it * 100).toInt().coerceIn(0, 100)}%" }.orEmpty()
+                            Text("$stage$pct", maxLines = 1)
+                        }
+                    }
                     cancelled -> Text("Dibatalkan")
                     alreadyDone -> Text("Sudah Selesai")
-                    // One label, one meaning. Left ENABLED without proof on purpose: tapping it
-                    // then produces "Pilih foto/video bukti terlebih dahulu.", which points at the
-                    // box above. A disabled button would be silent about why, and silence is the
-                    // worst answer to give someone who cannot read their way out of it.
                     else -> Text("Kirim & Tandai Selesai")
                 }
             }

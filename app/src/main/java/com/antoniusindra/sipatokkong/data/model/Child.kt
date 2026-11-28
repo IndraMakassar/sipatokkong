@@ -107,3 +107,10 @@ data class ChildUpdate(
 data class ChildVolunteerRow(
     @SerialName("relawan_id") val relawanId: String,
 )
+
+/** Full pair from `public.anak_relawan`, used by admin screens to map every child's volunteers in one query. */
+@Serializable
+data class ChildVolunteerPair(
+    @SerialName("anak_id") val anakId: String,
+    @SerialName("relawan_id") val relawanId: String,
+)

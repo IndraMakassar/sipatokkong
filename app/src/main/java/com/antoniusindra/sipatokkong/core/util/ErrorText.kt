@@ -26,6 +26,12 @@ import java.net.UnknownHostException
  * which takes a plain string and is fully testable against real captured messages. [of] adds only
  * what a string cannot express: the exception's type.
  */
+/**
+ * Thrown intentionally by app validation or sanitized server responses whose Indonesian [message]
+ * is already written for end users and should pass through [ErrorText.of] verbatim.
+ */
+class UserFacingException(override val message: String) : Exception(message)
+
 object ErrorText {
 
     const val OFFLINE = "Tidak ada koneksi internet. Periksa jaringan Anda lalu coba lagi."
@@ -56,8 +62,9 @@ object ErrorText {
      * `IOException` whose message names the real cause, so matching the text before the type is what
      * separates "no signal" from "the server refused".
      */
-    fun of(e: Throwable, fallback: String): String =
-        matchMessage(e.message) ?: when (e) {
+    fun of(e: Throwable, fallback: String): String {
+        if (e is UserFacingException && e.message.isNotBlank()) return e.message
+        return matchMessage(e.message) ?: when (e) {
             is UnknownHostException -> OFFLINE
             is SocketTimeoutException -> SLOW
             // Anything else that failed at the socket is the server being unreachable rather than
@@ -65,6 +72,7 @@ object ErrorText {
             is IOException -> SERVER
             else -> fallback
         }
+    }
 
     private fun matchMessage(raw: String?): String? {
         val text = raw?.lowercase() ?: return null
