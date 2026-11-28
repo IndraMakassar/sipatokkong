@@ -21,7 +21,10 @@ object SupabaseModule {
             supabaseUrl = BuildConfig.SUPABASE_URL,
             supabaseKey = BuildConfig.SUPABASE_ANON_KEY,
         ) {
-            install(Auth)
+            install(Auth) {
+                scheme = "sipatokkong"
+                host = "auth"
+            }
             install(Postgrest)
             install(Storage)
             install(Realtime)

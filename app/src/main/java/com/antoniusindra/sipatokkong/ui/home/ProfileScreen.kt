@@ -1,5 +1,6 @@
 package com.antoniusindra.sipatokkong.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
@@ -55,6 +58,8 @@ import com.antoniusindra.sipatokkong.ui.theme.IconBoxBg
 import com.antoniusindra.sipatokkong.ui.theme.MutedText
 import com.antoniusindra.sipatokkong.ui.theme.ProgressGradBottom
 import com.antoniusindra.sipatokkong.ui.theme.ProgressGradTop
+import com.antoniusindra.sipatokkong.ui.theme.StatusRedBg
+import com.antoniusindra.sipatokkong.ui.theme.StatusRedText
 
 /**
  * The signed-in user's own profile: avatar, name, contact details, edit, and sign out.
@@ -78,9 +83,29 @@ fun ProfileScreen(
     viewModel: ProfileViewModel = viewModel(factory = ProfileViewModel.Factory)
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(profile) {
         viewModel.initProfile(profile)
+    }
+
+    LaunchedEffect(uiState.passwordChanged) {
+        if (uiState.passwordChanged) {
+            android.widget.Toast.makeText(context, "Password berhasil diubah!", android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.consumePasswordChanged()
+        }
+    }
+
+    if (uiState.showChangePasswordDialog) {
+        com.antoniusindra.sipatokkong.ui.components.SetPasswordDialog(
+            title = "Ubah Password",
+            subtitle = "Masukkan password baru untuk akun Anda (minimal 6 karakter).",
+            confirmLabel = "Simpan",
+            isSubmitting = uiState.isChangingPassword,
+            externalError = uiState.passwordError,
+            onDismiss = viewModel::dismissChangePassword,
+            onSubmit = viewModel::changePassword,
+        )
     }
 
     Column(
@@ -257,15 +282,32 @@ fun ProfileScreen(
                 }
             }
         } else {
+            OutlinedButton(
+                onClick = viewModel::openChangePassword,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BrandTeal.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.White,
+                    contentColor = BrandTeal,
+                ),
+            ) {
+                Icon(Icons.Filled.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ubah Password", fontWeight = FontWeight.SemiBold, color = BrandTeal)
+            }
+
             Button(
                 onClick = onLogout,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    containerColor = StatusRedBg,
+                    contentColor = StatusRedText,
                 ),
                 shape = RoundedCornerShape(14.dp)
             ) {
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("Keluar dari Akun", fontWeight = FontWeight.Bold)
             }
         }

@@ -70,6 +70,26 @@ fun EditAccountScreen(
         }
     }
 
+    LaunchedEffect(ui.passwordResetDone) {
+        if (ui.passwordResetDone) {
+            Toast.makeText(context, "Password akun berhasil direset!", Toast.LENGTH_SHORT).show()
+            viewModel.consumePasswordResetDone()
+        }
+    }
+
+    if (ui.showResetPasswordDialog) {
+        com.antoniusindra.sipatokkong.ui.components.SetPasswordDialog(
+            title = "Reset Password Akun",
+            subtitle = "Masukkan password baru untuk ${ui.fullName.ifBlank { "akun ini" }}. " +
+                "Beritahukan password baru ini kepada pengguna.",
+            confirmLabel = "Reset Password",
+            isSubmitting = ui.isResettingPassword,
+            externalError = ui.resetPasswordError,
+            onDismiss = viewModel::dismissResetPasswordDialog,
+            onSubmit = viewModel::resetUserPassword,
+        )
+    }
+
     val role = ui.profile?.role
     val roleName = when (role) {
         UserRole.ORANGTUA -> "Orangtua"
@@ -205,6 +225,14 @@ fun EditAccountScreen(
                         )
                     }
                     Switch(checked = ui.isActive, onCheckedChange = viewModel::onActiveChange)
+                }
+
+                SectionLabel("Keamanan Akun")
+                androidx.compose.material3.OutlinedButton(
+                    onClick = viewModel::openResetPasswordDialog,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Reset Password Akun")
                 }
 
                 if (ui.error != null) {

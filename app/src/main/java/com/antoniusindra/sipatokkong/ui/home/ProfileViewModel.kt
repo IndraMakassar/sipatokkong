@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
+import com.antoniusindra.sipatokkong.core.net.Connectivity
 import com.antoniusindra.sipatokkong.core.util.ErrorText
 import com.antoniusindra.sipatokkong.data.model.Profile
+import com.antoniusindra.sipatokkong.data.repository.AuthRepository
 import com.antoniusindra.sipatokkong.data.repository.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,11 +25,17 @@ data class ProfileUiState(
     val editedAddress: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
-    val isSuccess: Boolean = false
+    val isSuccess: Boolean = false,
+    // ---- self password change ----
+    val showChangePasswordDialog: Boolean = false,
+    val isChangingPassword: Boolean = false,
+    val passwordError: String? = null,
+    val passwordChanged: Boolean = false,
 )
 
 class ProfileViewModel(
-    private val profileRepository: ProfileRepository
+    private val profileRepository: ProfileRepository,
+    private val authRepository: AuthRepository = ServiceLocator.authRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProfileUiState())
@@ -40,7 +48,7 @@ class ProfileViewModel(
                     profile = profile,
                     editedName = profile.fullName,
                     editedPhone = profile.phone ?: "",
-                    editedAddress = profile.address ?: ""
+                    editedAddress = profile.address ?: "",
                 )
             }
         }
@@ -57,7 +65,7 @@ class ProfileViewModel(
                 isEditing = false,
                 editedName = currentProfile?.fullName ?: "",
                 editedPhone = currentProfile?.phone ?: "",
-                editedAddress = currentProfile?.address ?: ""
+                editedAddress = currentProfile?.address ?: "",
             )
         }
     }
@@ -74,6 +82,47 @@ class ProfileViewModel(
         _uiState.update { it.copy(editedAddress = newAddress) }
     }
 
+    fun openChangePassword() {
+        _uiState.update { it.copy(showChangePasswordDialog = true, passwordError = null) }
+    }
+
+    fun dismissChangePassword() {
+        if (_uiState.value.isChangingPassword) return
+        _uiState.update { it.copy(showChangePasswordDialog = false, passwordError = null) }
+    }
+
+    fun consumePasswordChanged() {
+        _uiState.update { it.copy(passwordChanged = false) }
+    }
+
+    fun changePassword(newPassword: String) {
+        if (!Connectivity.isOnline(ServiceLocator.appContext)) {
+            _uiState.update { it.copy(passwordError = ErrorText.OFFLINE) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isChangingPassword = true, passwordError = null) }
+            runCatching {
+                authRepository.updateOwnPassword(newPassword)
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isChangingPassword = false,
+                        showChangePasswordDialog = false,
+                        passwordChanged = true,
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(
+                        isChangingPassword = false,
+                        passwordError = ErrorText.of(e, "Gagal mengubah password"),
+                    )
+                }
+            }
+        }
+    }
+
     fun saveProfile() {
         val currentState = _uiState.value
         val currentProfile = currentState.profile ?: return
@@ -84,7 +133,7 @@ class ProfileViewModel(
                 val updatedProfile = currentProfile.copy(
                     fullName = currentState.editedName,
                     phone = currentState.editedPhone,
-                    address = currentState.editedAddress
+                    address = currentState.editedAddress,
                 )
                 profileRepository.updateProfile(updatedProfile)
                 updatedProfile
@@ -94,7 +143,7 @@ class ProfileViewModel(
                         profile = updated,
                         isEditing = false,
                         isLoading = false,
-                        isSuccess = true
+                        isSuccess = true,
                     )
                 }
             }.onFailure { e ->
@@ -107,7 +156,8 @@ class ProfileViewModel(
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 ProfileViewModel(
-                    profileRepository = ServiceLocator.profileRepository
+                    profileRepository = ServiceLocator.profileRepository,
+                    authRepository = ServiceLocator.authRepository,
                 )
             }
         }

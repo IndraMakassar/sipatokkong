@@ -18,6 +18,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.storage.storage
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -37,6 +38,14 @@ class TaskRepository(private val client: SupabaseClient) {
     suspend fun uploadDemo(anakId: String, bytes: ByteArray, ext: String): String =
         uploadTo("tugas-demo", anakId, bytes, ext)
 
+    /** Streams a demo media [file] (e.g. compressed `.mp4`) with live byte progress. */
+    suspend fun uploadDemoFile(
+        anakId: String,
+        file: File,
+        ext: String,
+        onProgress: (Float) -> Unit = {},
+    ): String = client.uploadChildMediaFile("tugas-demo", anakId, file, ext, onProgress)
+
     suspend fun create(insert: TaskInsert) {
         client.postgrest.from("tugas").insert(insert)
     }
@@ -44,12 +53,16 @@ class TaskRepository(private val client: SupabaseClient) {
     /**
      * Aids this volunteer has used before, for suggesting in the create-task menu.
      *
-     * RLS `tugas_select` allows a volunteer only their own rows (`relawan_id = auth.uid()`), so
-     * this is their own history — aids do not travel between volunteers.
+     * Filtered explicitly to [relawanId] so personal history stays personal even after
+     * `tugas_select` (migration 0018) admits tasks written by co-volunteers on shared children.
      */
-    suspend fun aidsUsedByCurrentVolunteer(): List<String> =
+    suspend fun aidsUsedByCurrentVolunteer(relawanId: String? = null): List<String> =
         client.postgrest.from("tugas")
-            .select(columns = Columns.list("alat_bantu"))
+            .select(columns = Columns.list("alat_bantu")) {
+                if (relawanId != null) {
+                    filter { eq("relawan_id", relawanId) }
+                }
+            }
             .decodeList<TaskAidRow>()
             .flatMap { it.alatBantu.orEmpty() }
 
@@ -87,6 +100,14 @@ class TaskRepository(private val client: SupabaseClient) {
     /** Uploads the parent's proof media to the private `dokumentasi` bucket; returns the path. */
     suspend fun uploadDocumentation(anakId: String, bytes: ByteArray, ext: String): String =
         uploadTo("dokumentasi", anakId, bytes, ext)
+
+    /** Streams a parent proof [file] (e.g. compressed `.mp4`) with live byte progress. */
+    suspend fun uploadDocumentationFile(
+        anakId: String,
+        file: File,
+        ext: String,
+        onProgress: (Float) -> Unit = {},
+    ): String = client.uploadChildMediaFile("dokumentasi", anakId, file, ext, onProgress)
 
     /** Inserts a `dokumentasi` row and returns its id. */
     suspend fun createDocumentation(insert: DocumentationInsert): String =

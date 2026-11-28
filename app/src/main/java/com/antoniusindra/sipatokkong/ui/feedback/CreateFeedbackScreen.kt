@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -117,7 +120,7 @@ fun CreateFeedbackScreen(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FeedbackMood.ALL.forEach { mood ->
                         MoodItem(
@@ -125,6 +128,7 @@ fun CreateFeedbackScreen(
                             emoji = FeedbackMood.emojiOf(mood),
                             isSelected = ui.mood == mood,
                             onClick = { viewModel.onMoodChange(mood) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -251,38 +255,43 @@ fun MoodItem(
     label: String,
     emoji: String,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(8.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(64.dp)
+                .widthIn(max = 58.dp)
+                .fillMaxWidth()
+                .aspectRatio(1f)
                 .background(
-                    // IconBoxBg, not a raw hex that appears nowhere in the palette.
                     if (isSelected) BrandOrangeLight else IconBoxBg,
-                    CircleShape
+                    CircleShape,
                 )
                 .border(
                     width = 2.dp,
                     color = if (isSelected) BrandOrange else Color.Transparent,
-                    shape = CircleShape
+                    shape = CircleShape,
                 ),
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
-            Text(emoji, fontSize = 32.sp)
+            Text(emoji, fontSize = 28.sp)
         }
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-            color = if (isSelected) BrandOrange else MutedText
+            color = if (isSelected) BrandOrange else MutedText,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

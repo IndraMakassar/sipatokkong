@@ -1,6 +1,7 @@
 package com.antoniusindra.sipatokkong.ui.volunteer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -25,14 +27,19 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,10 +47,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.antoniusindra.sipatokkong.core.media.MediaDownloadState
+import com.antoniusindra.sipatokkong.core.media.rememberCachedImageModel
 import com.antoniusindra.sipatokkong.data.model.Presensi
 import com.antoniusindra.sipatokkong.ui.components.DownloadIconButton
 import com.antoniusindra.sipatokkong.ui.components.EmptyState
 import com.antoniusindra.sipatokkong.ui.components.ErrorRetry
+import com.antoniusindra.sipatokkong.ui.components.ImagePreviewDialog
 import com.antoniusindra.sipatokkong.ui.components.MediaDownloadHost
 import com.antoniusindra.sipatokkong.ui.home.StatusChip
 import com.antoniusindra.sipatokkong.ui.theme.BrandTeal
@@ -215,13 +224,25 @@ private fun VisitCard(
             }
 
             if (isExpanded && visit.fotoPath != null) {
+                var showImagePreview by remember { mutableStateOf(false) }
+                if (showImagePreview && photoUrl != null) {
+                    ImagePreviewDialog(
+                        imageUrl = photoUrl,
+                        title = "Foto Kunjungan — $childName",
+                        onDismiss = { showImagePreview = false },
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF23323A)),
+                        .background(Color(0xFF23323A))
+                        .then(
+                            if (photoUrl != null) Modifier.clickable { showImagePreview = true }
+                            else Modifier
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
@@ -231,11 +252,39 @@ private fun VisitCard(
                             modifier = Modifier.size(24.dp),
                         )
 
-                        photoUrl != null -> AsyncImage(
-                            model = photoUrl,
-                            contentDescription = "Foto bukti kunjungan",
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        photoUrl != null -> {
+                            AsyncImage(
+                                model = rememberCachedImageModel(photoUrl),
+                                contentDescription = "Foto bukti kunjungan",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.ZoomIn,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(
+                                        "Perbesar",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
 
                         else -> Text(
                             "Pratinjau gagal dimuat, tapi foto tetap bisa diunduh.",

@@ -3,6 +3,7 @@ package com.antoniusindra.sipatokkong.core.media
 import android.net.Uri
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
 import com.antoniusindra.sipatokkong.data.repository.childMediaSize
+import com.antoniusindra.sipatokkong.data.repository.createChildSignedUrl
 import com.antoniusindra.sipatokkong.data.repository.downloadChildMediaAsFlow
 import io.github.jan.supabase.storage.DownloadStatus
 import kotlinx.coroutines.Dispatchers
@@ -47,19 +48,42 @@ data class MediaRef(val bucket: MediaBucket, val path: String) {
 object MediaDownloader {
 
     /** Bytes the object occupies, for the confirmation dialog. */
-    suspend fun sizeOf(ref: MediaRef): Long =
-        ServiceLocator.supabase.childMediaSize(ref.bucket.bucketName, ref.path)
+    suspend fun sizeOf(ref: MediaRef): Long = withContext(Dispatchers.IO) {
+        val context = ServiceLocator.appContext
+        val signedKeyGuess = "${ServiceLocator.supabase.supabaseUrl}/storage/v1/object/sign/${ref.bucket.bucketName}/${ref.path}"
+        VideoDiskCache.getCachedFile(context, signedKeyGuess)?.length()
+            ?: ServiceLocator.supabase.childMediaSize(ref.bucket.bucketName, ref.path)
+    }
 
     /**
-     * Downloads [ref] and saves it to the gallery, reporting progress as 0f..1f.
-     * Returns the saved uri, which the caller can hand to `Intent.ACTION_VIEW`.
+     * Downloads [ref] on `Dispatchers.IO` (reusing [VideoDiskCache] for videos so already-watched
+     * videos save instantaneously) and copies into the gallery, reporting progress as 0f..1f.
      */
-    suspend fun download(ref: MediaRef, onProgress: (Float) -> Unit): Uri {
+    suspend fun download(ref: MediaRef, onProgress: (Float) -> Unit): Uri = withContext(Dispatchers.IO) {
         val context = ServiceLocator.appContext
-        val cacheFile = withContext(Dispatchers.IO) {
-            File.createTempFile("unduh_", ".${MediaFileName.extensionOf(ref.path)}", context.cacheDir)
+
+        if (ref.isVideo) {
+            val signedUrl = ServiceLocator.supabase.createChildSignedUrl(ref.bucket.bucketName, ref.path)
+            val cachedVideo = VideoDiskCache.getOrDownload(
+                context = context,
+                signedUrl = signedUrl,
+                onProgress = onProgress,
+            )
+            return@withContext MediaSaver.saveToGallery(
+                context = context,
+                source = cachedVideo,
+                displayName = MediaFileName.of(
+                    label = ref.bucket.fileLabel,
+                    storagePath = ref.path,
+                    date = LocalDate.now(),
+                    unique = uniqueOf(ref.path),
+                ),
+                mimeType = MediaFileName.mimeTypeOf(ref.path),
+                isVideo = true,
+            )
         }
 
+        val cacheFile = File.createTempFile("unduh_", ".${MediaFileName.extensionOf(ref.path)}", context.cacheDir)
         try {
             ServiceLocator.supabase
                 .downloadChildMediaAsFlow(ref.bucket.bucketName, ref.path, cacheFile)
@@ -72,7 +96,7 @@ object MediaDownloader {
                     }
                 }
 
-            return MediaSaver.saveToGallery(
+            MediaSaver.saveToGallery(
                 context = context,
                 source = cacheFile,
                 displayName = MediaFileName.of(
@@ -82,10 +106,10 @@ object MediaDownloader {
                     unique = uniqueOf(ref.path),
                 ),
                 mimeType = MediaFileName.mimeTypeOf(ref.path),
-                isVideo = ref.isVideo,
+                isVideo = false,
             )
         } finally {
-            withContext(Dispatchers.IO) { cacheFile.delete() }
+            cacheFile.delete()
         }
     }
 

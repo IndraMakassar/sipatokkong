@@ -4,8 +4,9 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.storage.DownloadStatus
 import io.github.jan.supabase.storage.downloadAuthenticatedToAsFlow
 import io.github.jan.supabase.storage.storage
-import kotlinx.coroutines.flow.Flow
 import java.io.File
+import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Downloading side of the storage contract, mirroring [uploadChildMedia] in `StorageUpload.kt`.
@@ -29,3 +30,7 @@ internal fun SupabaseClient.downloadChildMediaAsFlow(
  */
 internal suspend fun SupabaseClient.childMediaSize(bucket: String, path: String): Long =
     storage.from(bucket).info(path).size
+
+/** Creates a 1-hour signed CDN URL for fast buffered HTTP download/streaming. */
+internal suspend fun SupabaseClient.createChildSignedUrl(bucket: String, path: String): String =
+    storage.from(bucket).createSignedUrl(path, 1.hours)

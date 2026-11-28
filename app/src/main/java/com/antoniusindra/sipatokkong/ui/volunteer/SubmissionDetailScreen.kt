@@ -1,7 +1,9 @@
 package com.antoniusindra.sipatokkong.ui.volunteer
 
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,16 +33,22 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,10 +56,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.antoniusindra.sipatokkong.core.media.rememberCachedImageModel
+import com.antoniusindra.sipatokkong.core.media.rememberVideoThumbnail
 import com.antoniusindra.sipatokkong.core.util.formatDisplayDate
 import com.antoniusindra.sipatokkong.data.model.ChildResponse
 import com.antoniusindra.sipatokkong.data.model.WorkDuration
+import com.antoniusindra.sipatokkong.ui.components.DownloadIconButton
 import com.antoniusindra.sipatokkong.ui.components.ErrorRetry
+import com.antoniusindra.sipatokkong.ui.components.ImagePreviewDialog
+import com.antoniusindra.sipatokkong.ui.components.MediaDownloadHost
+import com.antoniusindra.sipatokkong.ui.components.VideoPlayerDialog
 import com.antoniusindra.sipatokkong.ui.theme.AppBackground
 import com.antoniusindra.sipatokkong.ui.theme.BrandTeal
 import com.antoniusindra.sipatokkong.ui.theme.MutedText
@@ -68,7 +83,10 @@ fun SubmissionDetailScreen(
     viewModel: SubmissionDetailViewModel = viewModel(factory = SubmissionDetailViewModel.Factory)
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val downloadState by viewModel.download.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var showProofPlayer by remember { mutableStateOf(false) }
+    var showProofImage by remember { mutableStateOf(false) }
 
     LaunchedEffect(submissionId) {
         androidx.core.app.NotificationManagerCompat.from(context).cancel(
@@ -229,37 +247,109 @@ fun SubmissionDetailScreen(
 
                         // Submitted Proof
                         ui.documentation?.let { doc ->
+                            val isVideo = doc.mediaKind == "video"
+                            val videoThumb = rememberVideoThumbnail(ui.documentationUrl.takeIf { isVideo })
+                            if (showProofPlayer && isVideo && !ui.documentationUrl.isNullOrBlank()) {
+                                VideoPlayerDialog(
+                                    videoUrl = ui.documentationUrl!!,
+                                    title = "Video Bukti Pengerjaan",
+                                    onDismiss = { showProofPlayer = false },
+                                )
+                            }
+                            if (showProofImage && !isVideo && !ui.documentationUrl.isNullOrBlank()) {
+                                ImagePreviewDialog(
+                                    imageUrl = ui.documentationUrl!!,
+                                    title = "Foto Bukti Pengerjaan",
+                                    onDismiss = { showProofImage = false },
+                                )
+                            }
                             Text("Bukti Pengerjaan", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(200.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF23323A)),
+                                    .background(Color(0xFF23323A))
+                                    .then(
+                                        when {
+                                            isVideo && !ui.documentationUrl.isNullOrBlank() ->
+                                                Modifier.clickable { showProofPlayer = true }
+                                            !isVideo && !ui.documentationUrl.isNullOrBlank() ->
+                                                Modifier.clickable { showProofImage = true }
+                                            else -> Modifier
+                                        }
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (ui.documentationUrl != null && doc.mediaKind != "video") {
+                                if (ui.documentationUrl != null && !isVideo) {
                                     AsyncImage(
-                                        model = ui.documentationUrl,
+                                        model = rememberCachedImageModel(ui.documentationUrl),
                                         contentDescription = "Bukti pengerjaan",
+                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                } else {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.ZoomIn,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(
+                                                "Perbesar",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                } else if (isVideo) {
+                                    videoThumb?.let { bmp ->
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Thumbnail video bukti",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.38f))
+                                        )
+                                    }
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(
                                             imageVector = Icons.Filled.PlayCircle,
-                                            contentDescription = "Video bukti",
+                                            contentDescription = "Putar video bukti",
                                             tint = Color.White,
                                             modifier = Modifier.size(56.dp)
                                         )
                                         Spacer(Modifier.height(8.dp))
                                         Text(
-                                            text = "Bukti berupa video",
+                                            text = if (!ui.documentationUrl.isNullOrBlank()) "Ketuk untuk putar video" else "Menyiapkan video...",
                                             color = Color.White,
-                                            style = MaterialTheme.typography.bodyMedium
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                     }
                                 }
+
+                                DownloadIconButton(
+                                    state = downloadState,
+                                    onDownload = { viewModel.proofRef()?.let(viewModel.download::request) },
+                                    modifier = Modifier.align(Alignment.TopEnd),
+                                    contentDescription = if (isVideo) "Unduh video bukti" else "Unduh foto bukti",
+                                )
                             }
                             doc.keterangan?.let { ket ->
                                 if (ket.isNotBlank()) {
@@ -326,4 +416,11 @@ fun SubmissionDetailScreen(
             }
         }
     }
+
+    MediaDownloadHost(
+        state = downloadState,
+        onConfirm = viewModel.download::confirm,
+        onCancel = viewModel.download::cancel,
+        onDismissMessage = viewModel.download::dismissMessage,
+    )
 }

@@ -6,7 +6,24 @@ Sipatokkong is an Android application using **Jetpack Compose** and **Supabase**
 ## Status Summary
 
 ### ✅ Built / Completed
-*   **Full task history and program management (2026-10-25, pending production deployment):**
+*   **In-app video playback, zoomable photo preview, fast media/thumbnail cache, minimalist Volunteer Beranda, and `ProgramListScreen` card redesign (2026-11-27):**
+    *   Added `ui/components/VideoPlayerDialog.kt` (full-screen in-app video player backed by `core/media/VideoDiskCache.kt`, a 120 MB LRU local `.mp4` cache downloaded on `Dispatchers.IO` with a 64 KB buffer and live percentage indicator so repeat plays and Gallery downloads take 0 ms) and `ui/components/ImagePreviewDialog.kt` (full-screen pinch-to-zoom 1x–4x, pan, and double-tap zoom photo viewer).
+    *   Added `core/media/MediaThumbnailCache.kt` (`rememberCachedImageModel` stripping rotating Supabase `?token=...` query parameters so Coil RAM/Disk cache hits across screen opens, plus `VideoThumbnailCache` / `rememberVideoThumbnail` two-tier RAM `LruCache` + `.jpg` disk cache for both `content://` and `https://` videos across `MediaPickerBox`, `MediaHero`, `SubmittedProof`, and `SubmissionDetailScreen`).
+    *   Replaced the 5 stacked full-width action cards on `VolunteerHomeScreen` (`VolunteerBeranda`) with a compact `+ Buat Program` + `Template` bar and a 3-tile minimalist shortcut row (`Semua Tugas`, `Pantau Setoran`, `Kunjungan`) so `Anak Binaan Saya` stays visible above the fold without scrolling.
+    *   Added `core/media/VideoCompressorHelper.kt` (`LightCompressor` `VideoQuality.LOW`, `isStreamable = true`, skipping re-encoding for MP4 ≤ 5 MB and safely falling back to raw MP4 ≤ 50 MB if hardware compression declines) + `StorageUpload.uploadChildMediaFile` (`uploadAsFlow` streaming `File` upload with live `0f..1f` byte progress so 20–50 MB videos are never buffered into a heap `ByteArray`).
+    *   Expanded `MediaUploadLimits` to accept `jpg/jpeg/webp/png/heic/heif` images and `mp4/mov/m4v/3gp/webm/mkv` videos (with `DISPLAY_NAME` extension fallback for OEM pickers) up to a 150 MB raw pick ceiling before compression and 50 MB post-compression upload ceiling.
+    *   Upgraded `MediaPickerBox` with bordered container states, first-frame video thumbnail extraction (`MediaMetadataRetriever`) + `PlayCircle` overlay + green `"✓ Video siap"` / `"✓ Foto siap"` badge, live `LinearProgressIndicator` (`"Memperkecil ukuran video..."` / `"Mengunggah video..."`), and an inline red error banner + `Toast` right where the user tapped.
+    *   Added `"Rekam Video"` (`ActivityResultContracts.CaptureVideo` + `CameraUriManager.createTempVideoUri`) alongside `"Ambil Foto"` and `"Pilih Foto / Video dari Galeri"` in Parent `TaskDetailScreen`.
+    *   Redesigned `ProgramListScreen` cards: moved shortened `"Oleh Anda"` / `"Oleh {Nama}"` to the full-width schedule row so `"Anak: {Nama}"` never truncates, separated expanded content into color-coded `PriorityBadge` + icon-labeled `Media Demonstrasi` + bordered `Media Dukung` & `Instruksi Tugas` panels, and aligned compact single-line action buttons (`Template`, `Edit`, `Batalkan` / `Hentikan`).
+*   **Media Dukung rename, volunteer task visibility, upload limits, child-volunteer UX, password flows, and admin attendance proof (2026-11-26):**
+    *   UI terminology renamed from `"Alat Bantu"` to `"Media Dukung"` across volunteer & parent surfaces while retaining the `alat_bantu` column.
+    *   Volunteer task list (`ProgramListScreen`, now `"Program & Tugas Anak"`) shows demo photo/video preview + gallery download, Media Dukung chips, child filter chips, and co-volunteer author labels (`"Oleh ..."`). Tapping a child on Volunteer Beranda opens that child's task list with a one-tap `+` create shortcut. Migration `0018` widens `tugas_select` and `can_view_profile` for co-volunteers sharing an assigned child while keeping edits/stops/cancellations author-only.
+    *   `MediaUploadLimits` compresses **all** images (`presensi`, `tugas-demo` create & edit, `dokumentasi` proof) to ≤200 KB JPEG (6 MB ceiling) and validates MP4 videos against a 25 MB limit via `ContentResolver` size lookup before buffering bytes into RAM.
+    *   Admin `ManageChildrenScreen` displays assigned volunteer names on every child card (and indexes them in search), and `CreateChildScreen` supports assigning multiple volunteers at creation time.
+    *   Password recovery & management: `"Lupa Password?"` dialog on `LoginScreen` (email recovery link `sipatokkong://auth/reset` -> `ResetPasswordScreen` + foundation admin guidance), `"Ubah Password"` for signed-in users (`ProfileScreen` & `AdminHomeScreen`), and Admin `"Reset Password Akun"` on `EditAccountScreen` backed by Edge Function `admin-reset-password`.
+    *   Admin attendance proof (`RekapAbsensiScreen` -> `RelawanKunjunganScreen`) displays visit date, child name, notes, proof photo with `MediaDownloadHandler` gallery save, and optional GPS map link (`CreatePresensiScreen` captures bounded-timeout GPS coordinates; migration `0019` adds nullable `latitude`/`longitude` with a client retry fallback).
+    *   **Backend deployment:** Migrations `0018` & `0019` verified via live SQL probe on 2026-11-26; user also confirmed deploying Edge Function `admin-reset-password` and configuring Auth redirect URL `sipatokkong://auth/reset` on 2026-11-26.
+*   **Full task history and program management (2026-10-25, confirmed applied in production 2026-11-26):**
     History reads saved completions independently of current schedules, with inclusive date filters,
     50-row cursor pages, exact completion links, and recoverable page errors. Home has a separate
     paginated backlog for unfinished occurrences older than 30 days; weekly progress is unchanged.
@@ -15,14 +32,9 @@ Sipatokkong is an Android application using **Jetpack Compose** and **Supabase**
     cadence for content-only edits, and existing proofs/evaluations. Migration `0017` provides
     transactional edits, cancellation, version checks, idempotent retries, and shared locking with
     submission inserts. See `docs/history-program-deployment.md` for rollout and compatibility.
-    **Migration `0017` is NOT applied to production.**
+    **Migration `0017` is confirmed applied in production (`edit_program`, `cancel_one_off`, `parent_task_history`, `tugas.cancelled_at` all verified `true` via live SQL probe on 2026-11-26).**
 *   **Infrastructure:** Supabase project setup, database schema, RLS policies, and storage bucket
-    configurations. **Migrations `0001` through `0012` are applied; `0013` is written but NOT yet run**, as of 2026-08-30 — and
-    that is a fact the database records rather than a claim in this file:
-    `supabase_migrations.schema_migrations` holds all twelve, and a probe query confirmed each
-    function landed (`notif_snippet`, the renamed trigger bodies, `tugas_jatuh_pada`,
-    `kirim_pengingat_tugas`, and the `pengingat-tugas` cron job). Query it instead of trusting
-    this paragraph.
+    configurations. **Migrations `0001` through `0019` are all applied in production** (verified via live SQL Editor probe on 2026-11-26, including `0013` H-3/H-1 reminders, `0017` history/program RPCs, `0018` co-volunteer `tugas_select` & `can_view_profile`, and `0019` `presensi` coordinates).
 
     For any future migration that replaces a trigger function, order matters and is not obvious:
     `0011` is a `create or replace` of the same `on_balasan_insert` that `0010` defines, and
@@ -35,6 +47,7 @@ Sipatokkong is an Android application using **Jetpack Compose** and **Supabase**
     *   Create Child profiles and link them to parents.
     *   Manage & edit accounts and children: searchable lists, edit forms, active/inactive
         toggle, move a child to another parent, add/remove volunteer assignments.
+    *   Sipatokkong-branded 3-tab Admin Home (`AdminHomeScreen`, `AdminHomeViewModel`: `Beranda`, `Absensi`, `Profil` sharing `ProfileScreen` for contact edit, self password change, and sign-out) with live foundation summary counts (`Anak Aktif`, `Orang Tua`, `Relawan`, `Kunjungan`), compact quick-add tiles, redesigned `RekapAbsensiScreen` (quick period presets, `AbsensiStatusFilter`, gradient metrics), and 5-sheet OpenXML `.xlsx` report export (`ExcelWorkbookWriter`, `AdminReportExporter`, `AdminExportDialog`) supporting save-to-`Downloads` (`MediaStore.Downloads`) and `FileProvider` share/open.
 *   **Parent Features:**
     *   Home dashboard with task summary and status. Home/history distinguish loading, failed reads,
         and empty results, with retry actions. Previous list contents survive a failed refresh.
@@ -77,9 +90,10 @@ Sipatokkong is an Android application using **Jetpack Compose** and **Supabase**
     Install the new APK before enabling the producers. Commit `0015` before applying `0016`;
     new PostgreSQL enum values cannot be used in the same transaction that adds them.
     The existing push trigger/function needs no changes. No historical notification backfill.
-*   **Media Compression:** Wired up for the presensi photo **and** the parent's task proof
-    (`core/media/ImageCompressor`, images only). The `tugas-demo` upload and any **video** proof
-    still send raw bytes; `LightCompressor` (video) is still unused.
+*   **Media Compression:** Wired up for **all** image and video uploads — `presensi`, `tugas-demo`
+    (create & edit), and `dokumentasi` proof (`core/media/ImageCompressor` ≤ 200 KB JPEG with 6 MB
+    cap; `core/media/VideoCompressorHelper` via `LightCompressor` `.mp4` with 150 MB raw pick cap,
+    50 MB post-compression cap, and `uploadAsFlow` streaming byte progress).
 *   **Notifications:** The read path is done for **both** roles — every row any trigger writes is
     now reachable in the app, through one shared `NotificationScreen`. Still pending: real-time
     updates (the table is **not** in the `supabase_realtime` publication, so a subscription would
@@ -94,21 +108,16 @@ Sipatokkong is an Android application using **Jetpack Compose** and **Supabase**
     beside their avatar on Android 11+), and notifications collapse per entity: every message in one feedback thread shares a card and accumulates into
     a conversation, and every reminder about one task replaces the last.
     `'tugas_reminder'` is written by the daily `pengingat-tugas` cron job and has its own
-    `NotifType`, icon and tests. `0012` (applied) sends it on the day an occurrence falls; `0013`
-    (**written, not yet run**) adds H-3 and H-1 for one-shot tasks only. **Neither has ever fired
-    in production** — `kirim_pengingat_tugas()` has returned `0` on all four calls so far because no
-    task fell due on those days, so `tugas_jatuh_pada` has yet to match a single row. The
+    `NotifType`, icon and tests. `0012` sends it on the day an occurrence falls, and `0013`
+    (**confirmed applied in production on 2026-11-26**) adds H-3 and H-1 for one-shot tasks only. The
     `notif_type` values `'presensi'` and `'tugas_missed'` remain declared but unused — no trigger
     writes them, and the UI renders them generically on purpose.
 
 
 ### ❌ Not Built / Deferred
-*   **Admin Dashboard:** Progress recaps for donors. (Attendance overview is built — see above.)
-*   **Data Export:** Exporting progress reports to CSV/PDF.
+*   **Donor PDF Reports:** Formatted PDF narrative recaps for donors. (Admin summary dashboard, attendance overview, and 5-sheet `.xlsx` Excel export are built — see above.)
 *   **Scheduled Reminders:** Automated weekly reminders for parents.
 *   **Offline Mode:** WorkManager queue for uploads during intermittent connectivity.
-*   **In-app video playback:** no media3/ExoPlayer. A demo video is watched by downloading it and
-    opening it in the phone's gallery player.
 
 ## Domain Constraints
 *   **Low Literacy:** UI must be visual-heavy with clear, simple Bahasa Indonesia labels. Mandatory demo videos/photos for tasks.
@@ -329,6 +338,56 @@ child so `is_parent_of` admits their parent.
     of this limitation that remains true.
 
 ## Change Log
+
+### [2026-11-28] - Admin 3-Tab Bottom Navigation Bar (Beranda · Absensi · Profil) & Rekap Absensi Redesign
+* **What changed:**
+  * Added a 3-tab white `NavigationBar` (`Beranda`, `Absensi`, `Profil`) to `AdminHomeScreen.kt` (matching `ParentHomeScreen` and `VolunteerHomeScreen`): moved `Ubah Password` and `Keluar dari Akun` out of `AdminHomeScreen` / `TopAppBar` into Tab 2 (`Profil`, reusing `ProfileScreen` with `roleLabel = "Administrator Yayasan"` and `showFamilyStatus = false`), embedded `RekapAbsensiScreen(useScaffold = false)` directly into Tab 1 (`Absensi`), consolidated Excel export into a single pill button (`Icons.Filled.Download` + `"Ekspor"`) aligned horizontally on the right of the `Panel Yayasan, / Halo, {Nama}!` greeting row on `Beranda` only, wired `onOpenRelawanKunjungan` in `SipatokkongMain.kt`, and added tap shortcuts on `AdminSummaryCard` (`Kunjungan` -> `Absensi` tab; unassigned children warning -> `ManageChildrenScreen`).
+  * Polished `ProfileScreen.kt` across all 3 roles: styled `Ubah Password` with white container, `BrandTeal` border, and `LockReset` icon, and replaced dynamic `MaterialTheme.colorScheme.errorContainer` on `Keluar dari Akun` with explicit `StatusRedBg` / `StatusRedText` + `Logout` icon.
+  * Upgraded `PresensiRepository.kt`, `RekapAbsensiViewModel.kt`, `RekapAbsensiScreen.kt`, `RelawanKunjunganViewModel.kt`, `RelawanKunjunganScreen.kt`, and `AdminReportExporter.kt`: added a 2-way segmented toggle (`Per Anak` default | `Per Relawan`) below the active-child coverage summary card (`visitedActiveChildrenCount / activeChildrenCount`, `unvisitedActiveChildrenCount` with 1-tap `focusUnvisitedChildren`), `AnakRekapCard` showing assigned volunteer teams + latest visiting volunteer and opening `AnakKunjunganScreen` (`anak_kunjungan/{anakId}?from=...&to=...` via `PresensiRepository.listForAnak`, labelling each proof photo + GPS pin with `"Oleh: {Nama Relawan}"`), neutralized zero-visit volunteer chips (`0x`), added `AbsensiFilterCard` (`Bulan Ini`, `30 Hari`, `3 Bulan` presets + `AbsensiDatePill` pickers), and aligned `.xlsx` export coverage columns.
+  * Updated `RekapAbsensiStateTest.kt`, `RelawanKunjunganStateTest.kt`, and `NewFeaturesUiTest.kt` (`adminHomeShowsThreeTabNavbarExcelExportAndProfilePasswordActions`).
+* **Verified:** `:app:testDebugUnitTest` (**410/410 JVM unit tests passed, 0 failures**), `:app:assembleDebug`, and `:app:assembleDebugAndroidTest` compiled cleanly with zero Kotlin warnings, and standalone `app-debug.apk` was installed (`Success`) and launched on physical device `2412DPC0AG`.
+* **Not yet verified:** Running the updated `:app:connectedDebugAndroidTest` suite on a physical device and manual interactive check of the 3-tab Admin navigation and `RekapAbsensiScreen` filters on live Supabase data.
+
+
+### [2026-11-28] - Riwayat Tugas Filter Polish, Consistent Mood Circles, Admin Visual Overhaul & Multi-Sheet Excel (.xlsx) Export
+* **What changed:**
+  * Redesigned `TaskHistoryRoute.kt` (`Riwayat Tugas`): replaced bare `TextButton("Kembali")` and unbordered `Dari awal` / `Sampai terbaru` / `Semua` text buttons with a Sipatokkong `TopAppBar` (`ArrowBack` icon, `BrandTeal`), an elevated white `HistoryFilterCard` containing bordered `DateRangePill`s (`Dari awal`, `Sampai terbaru`) + active/inactive `"Semua"` reset chip, grouped occurrences under Indonesian day headers (`EEEE, dd MMM yyyy`, e.g. `Sabtu, 28 Nov 2026`) instead of repeated raw ISO `yyyy-MM-dd` strings, and styled `TaskPageFooter` with an outlined `"Muat lebih banyak"` button on `AppBackground`.
+  * Fixed oval/inconsistent mood circles in `CreateFeedbackScreen.kt` (`Catatan Perkembangan Anak`): gave each `MoodItem` `Modifier.weight(1f)` inside the 4-column `Row` and constrained the circular container with `Modifier.widthIn(max = 58.dp).fillMaxWidth().aspectRatio(1f)` + `singleLine` label so all 4 mood circles (`Senang`, `Biasa`, `Rewel`, `Sakit`) render as identical 1:1 circles across narrow (320–360dp) and wide phone screens.
+  * Added zero-dependency OpenXML `.xlsx` export engine in `core/export/ExcelWorkbookWriter.kt` (`ZipOutputStream` generating `[Content_Types].xml`, `_rels/.rels`, `xl/workbook.xml`, `xl/_rels/workbook.xml.rels`, `xl/styles.xml` with `#2E6E7E` bold white headers + thin cell borders, and `xl/worksheets/sheetN.xml` with frozen header rows and auto-sized column widths) and `core/export/AdminReportExporter.kt` (fetching foundation data in parallel under existing `public.is_admin()` RLS policies to build a 5-sheet workbook: `Ringkasan`, `Data Anak & Orang Tua`, `Presensi Relawan`, `Setoran Tugas`, `Catatan Perkembangan`, with `MediaStore.Downloads` save and `FileProvider` `cache-path` `exports/` share intent), wired into `ServiceLocator.adminReportExporter` and `res/xml/file_paths.xml`.
+  * Redesigned Admin UI across `AdminHomeScreen.kt`, `AdminHomeViewModel.kt`, `AdminExportDialog.kt`, `ManageAccountsScreen.kt`, `ManageChildrenScreen.kt`, `RekapAbsensiScreen.kt`, and `SipatokkongMain.kt`: replaced dynamic Android 12+ `surfaceVariant` purple-grey cards with Sipatokkong `AppBackground` (`#F6F7F9`) + `BrandTeal` (`#2E6E7E`), added a live gradient `AdminSummaryCard`, compact 3-column `+ Orang Tua` / `+ Relawan` / `+ Anak` quick-add tiles, white elevated management cards with initials avatars and count badges, `+` top-bar actions on `ManageAccountsScreen` and `ManageChildrenScreen`, and `Ekspor Laporan Excel (.xlsx)` actions on both `AdminHomeScreen` and `RekapAbsensiScreen` (with date presets `Bulan Ini`, `3 Bulan`, `Semua Waktu`, `Pilih Tanggal`).
+  * Added `ExcelWorkbookWriterTest.kt` (verifying ZIP structure, XML escaping, sheet sanitization, and worksheet rows) and updated `HistoryProgramUiTest.kt` and `NewFeaturesUiTest.kt` (`adminHomeScreen_rendersSummaryQuickActionsAndExportCard`).
+* **Verified:** `:app:testDebugUnitTest` (**407/407 JVM unit tests passed, 0 failures**, including `ExcelWorkbookWriterTest`), `:app:assembleDebug`, and `:app:assembleDebugAndroidTest` compiled with zero warnings, and standalone `app-debug.apk` was installed and launched on physical device `2412DPC0AG`.
+* **Not yet verified:** Running the updated `:app:connectedDebugAndroidTest` suite on `2412DPC0AG` and manual live `.xlsx` export open in Excel / Google Sheets / WPS on device.
+
+
+### [2026-11-27] - In-App Video Player, Zoomable Photo Preview, Fast Thumbnail/Video Disk Cache, Minimalist Volunteer Beranda & Program Card UX Polish
+* **What changed:**
+  * Added `core/media/MediaThumbnailCache.kt` (`stableMediaCacheKey` + `rememberCachedImageModel` pinning Coil RAM/Disk cache keys across rotating Supabase `?token=` signed URLs; `VideoThumbnailCache` + `rememberVideoThumbnail` two-tier RAM `LruCache` + `.jpg` disk cache extracting first frames for both `content://` and `https://` videos) and `core/media/VideoDiskCache.kt` (120 MB LRU local `.mp4` cache using 64 KB-buffered `HttpURLConnection` on `Dispatchers.IO` with throttled progress updates, shared by `VideoPlayerDialog` and `MediaDownloader`). Lowered `VideoCompressorHelper` skip threshold from 5 MB to 1 MB so 2–5 MB camera clips also get `isStreamable = true` fast-start MP4 headers.
+  * Redesigned `VolunteerHomeScreen` (`VolunteerBeranda`): replaced 5 tall stacked `ActionCard`s with a compact primary row (`Buat Program` + `Template`) and a 3-column minimalist shortcut row (`Semua Tugas`, `Pantau Setoran`, `Kunjungan`) so `Anak Binaan Saya` sits above the fold.
+  * Added `ui/components/VideoPlayerDialog.kt` and `ui/components/ImagePreviewDialog.kt` wired across every media surface: `MediaPickerBox` (with a separate `"Ganti Media"` button for both photos and videos), `MediaHero` (`ProgramListScreen` + `TaskDetailScreen`), `TaskDetailScreen`'s `SubmittedProof`, `SubmissionDetailScreen`, `PresensiListScreen`, and Admin `RelawanKunjunganScreen`.
+  * Added `core/media/VideoCompressorHelper.kt` calling `LightCompressor`'s `Compressor.compressVideo` directly (bypassing `VideoCompressor.start` -> `getMediaPath()`, which queried the legacy `MediaStore` `_data` column and failed on `FileProvider` camera captures and Android 14+ Photo Picker URIs), downscaling to 16px-aligned ≤720p H.264 with adaptive 1–2 Mbps bitrate and `StreamableVideo` fast-start headers (`moov` at front), plus `StorageUpload.uploadChildMediaFile` / `TaskRepository.uploadDemoFile` / `TaskRepository.uploadDocumentationFile` using `uploadAsFlow` (`UploadStatus.Progress`).
+  * Fixed cropped splash logo and double splash screen: generated `res/drawable/splash_logo_sipatokkong.png` with the full emblem scaled inside Android 12+'s 66% circular safe zone on `#F7F7F7`, matched `Theme.Sipatokkong.Splash` (`windowSplashScreenBackground = @color/splash_background`, `windowLightStatusBar = true`), raised `MainActivity.SPLASH_MAX_HOLD_MS` from `2_000L` to `5_000L` so cold-start session resolution finishes under a single splash screen, and matched `SipatokkongMain`'s loading fallback to `#F7F7F7` so slow networks transition seamlessly without a second splash flash.
+  * Updated `MediaUploadLimits.kt` to accept broader gallery/camera image (`jpg/jpeg/webp/png/heic/heif`) and video (`mp4/mov/m4v/3gp/webm/mkv` + `DISPLAY_NAME` extension fallback) formats with a 150 MB raw video pick limit before compression and 50 MB post-compression bucket limit.
+  * Upgraded `MediaPickerBox.kt`, `CreateTaskScreen`/`CreateTaskViewModel`, and `TaskDetailScreen`/`TaskDetailViewModel`: added bordered picker states, first-frame video thumbnail preview (`MediaMetadataRetriever`) + `"Video siap"` / `"Foto siap"` confirmation chip, inline red error banner directly under `MediaPickerBox` + immediate `Toast` on rejected picks (fixing off-screen errors at the bottom of `CreateTaskScreen`), and live stage/percentage progress (`"Memperkecil ukuran video..."` -> `"Mengunggah video..."`).
+  * Added `CameraUriManager.createTempVideoUri` (`.mp4` in `cacheDir/camera`) and a `"Rekam Video"` (`ActivityResultContracts.CaptureVideo`) option alongside `"Ambil Foto"` and `"Pilih Foto / Video dari Galeri"` in Parent `TaskDetailScreen`.
+  * Redesigned `ProgramListScreen` & `ProgramListViewModel`: shortened author label to `"Oleh Anda"` / `"Oleh {Nama}"` on the full-width schedule row while keeping `"Anak: {Nama}"` clean under the title (eliminating `"Dibuat ole..."` truncation), separated expanded details into `PriorityBadge` + `Media Demonstrasi` + distinct `Media Dukung` and `Instruksi Tugas` panels (including explicit empty-aid copy `"Tidak menggunakan media dukung khusus"`), and replaced wrapping `TextButton`s with a single-line aligned footer (`Template` on left; compact `OutlinedButton` `Edit` and `Batalkan`/`Hentikan` on right).
+  * Updated `LoginViewModel` password-reset confirmation message to concise natural Bahasa Indonesia (`"Email telah dikirim ke ... Tolong periksa kotak masuk atau Spam..."`) and updated `MediaUploadLimitsTest`, `ProgramListStateTest`, `NewFeaturesUiTest`, and `HistoryProgramUiTest`.
+* **Verified:** `:app:testDebugUnitTest` (**404/404 JVM unit tests passed, 0 failures**), `:app:assembleDebug`, and `:app:assembleDebugAndroidTest` succeeded with zero warnings, 17/17 prior Compose UI tests passed on `2412DPC0AG`, and the updated standalone `app-debug.apk` was installed and launched on `2412DPC0AG`.
+* **Not yet verified:** Manual interactive walkthrough on live Supabase accounts for camera/gallery video compression + streaming Supabase Storage upload.
+
+
+### [2026-11-26] - Media Dukung Rename, Volunteer Task Visibility, Upload Limits, Child-Volunteer UX, Password Flows & Admin Attendance Proof
+* **What changed:**
+  * Renamed user-facing `"Alat Bantu"` strings to `"Media Dukung"` in `CreateTaskScreen`, `TaskDetailScreen`, and `ProgramListScreen` without altering `alat_bantu` DB columns.
+  * Added `core/media/MediaUploadLimits.kt` (6 MB image ceiling after `ImageCompressor` ≤200 KB compression; 25 MB MP4 ceiling checked via `ContentResolver` before `readBytes()`), fixed missing image compression on new `tugas-demo` uploads in `CreateTaskViewModel`, fixed video proof uploads hitting the 6 MB image constant in `TaskDetailViewModel`, added `UserFacingException` pass-through in `ErrorText.of`, and surfaced explicit upload rules on all three upload forms.
+  * Extended `ProgramListScreen` / `ProgramListViewModel` with child filter chips, lazy demo media preview + gallery download (`MediaHero` + `MediaDownloadHost`), Media Dukung chips, and co-volunteer author attribution while keeping edit/cancel/stop restricted to `isMine`. Routed Volunteer Beranda child cards to `volunteer_programs?anakId=...` and excluded cancelled/replaced/completed one-off tasks from `VolunteerHomeUiState.activePrograms`. Added migration `0018_relawan_lihat_tugas_anak.sql` (`tugas_select` + `can_view_profile` co-volunteer support) and scoped `TaskRepository.aidsUsedByCurrentVolunteer` to the current volunteer's own rows.
+  * Added `ChildRepository.allChildVolunteerPairs()` and `assignVolunteers(...)`, surfaced assigned volunteer names + search matching on `ManageChildrenScreen`, and upgraded `CreateChildScreen` to multi-volunteer selection.
+  * Added password flows across `AuthRepository`, `LoginScreen`/`LoginViewModel` (`"Lupa Password?"` dialog with email reset + admin contact guidance), `ResetPasswordScreen` + `MainActivity` deep-link handling (`sipatokkong://auth/reset`), self `"Ubah Password"` on `ProfileScreen` & `AdminHomeScreen`, and Admin `"Reset Password Akun"` on `EditAccountScreen` backed by `supabase/functions/admin-reset-password/index.ts`.
+  * Ported and completed admin attendance proof inspection (`RekapAbsensiScreen` -> `RelawanKunjunganScreen`/`RelawanKunjunganViewModel` with child name resolution, `MediaDownloadHandler` gallery save, and Google Maps intent) plus bounded-timeout GPS capture in `CreatePresensiScreen`, `Presensi` coordinate fields, deployment-gap column fallback in `PresensiRepository.create`, and migration `0019_presensi_location.sql`.
+  * Added `NewFeaturesUiTest.kt` (7 real-device Compose UI instrumentation tests), isolated `ProgramListViewModel`'s 3-arg test constructor from live device sessions, mapped Edge Function gateway HTTP 401 responses to `ErrorText.SESSION_EXPIRED`, eliminated duplicate upload-rule captions when `MediaPickerBox` is in its empty state, and held `inPasswordRecovery` above `NavHost` root transitions so tapping an email recovery link keeps `ResetPasswordScreen` open instead of auto-redirecting to the home screen once the recovery token signs the user in.
+* **Verified:** `:app:testDebugUnitTest` (**401 JVM unit tests passed, 0 failures**) and `:app:connectedDebugAndroidTest` (**16/16 Compose instrumentation UI tests passed on physical device `2412DPC0AG` running Android 16 / API 36, 0 failures, 0 skipped**) both succeeded cleanly. Live read-only SQL probe in Supabase Production (`pqtqyafuredxenvyxypb`) confirmed migrations `0013`, `0017`, `0018`, and `0019` are all active (`true` across all 9 checks), and unauthenticated POST probe to `/functions/v1/admin-reset-password` confirmed the Edge Function endpoint is live and enforcing JWT auth (`HTTP 401`). User also confirmed adding Auth redirect URL `sipatokkong://auth/reset`.
+* **Not yet verified:** Manual interactive walkthrough on real Supabase accounts (live GPS fix, live `admin-reset-password` mutation, and email recovery link round-trip).
+
 
 ### [2026-10-25] - Complete history, older backlog, and guarded program editing/cancellation
 * **What changed:** Added independent saved-completion history and older-overdue RPCs/UI with

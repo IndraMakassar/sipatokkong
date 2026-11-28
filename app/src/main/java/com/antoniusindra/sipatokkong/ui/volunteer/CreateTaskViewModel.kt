@@ -8,7 +8,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.antoniusindra.sipatokkong.core.auth.SessionManager
 import com.antoniusindra.sipatokkong.core.di.ServiceLocator
+import com.antoniusindra.sipatokkong.core.media.ImageCompressor
+import com.antoniusindra.sipatokkong.core.media.MediaUploadLimits
+import com.antoniusindra.sipatokkong.core.media.VideoCompressorHelper
 import com.antoniusindra.sipatokkong.core.util.ErrorText
+import com.antoniusindra.sipatokkong.core.util.UserFacingException
 import com.antoniusindra.sipatokkong.core.recurrence.RecurrenceType
 import com.antoniusindra.sipatokkong.data.model.ChildOption
 import com.antoniusindra.sipatokkong.data.model.MediaKind
@@ -43,6 +47,12 @@ data class CreateTaskUiState(
     val mediaUri: String? = null,
     val mediaName: String? = null,
     val mediaKind: MediaKind? = null,
+    val rawSizeBytes: Long? = null,
+    val isPickedMp4: Boolean = false,
+    val mediaError: String? = null,
+    val mediaToastEvent: String? = null,
+    val uploadStage: String? = null,
+    val uploadProgress: Float? = null,
     /**
      * Demo media inherited from a template: an object in the `tugas-template` bucket rather than a
      * local file. Mutually exclusive with [mediaUri] — picking a file clears this, and applying a
@@ -229,7 +239,7 @@ class CreateTaskViewModel(
      */
     private fun loadAidSuggestions() {
         viewModelScope.launch {
-            runCatching { taskRepository.aidsUsedByCurrentVolunteer() }
+            runCatching { taskRepository.aidsUsedByCurrentVolunteer(currentVolunteerId()) }
                 .onSuccess { used ->
                     _uiState.update { it.copy(aidSuggestions = TeachingAid.suggestionsFrom(used)) }
                 }
@@ -388,31 +398,44 @@ class CreateTaskViewModel(
     fun onStartsOnChange(d: LocalDate?) = _uiState.update { it.copy(startsOn = d, error = null) }
     fun onEndsOnChange(d: LocalDate?) = _uiState.update { it.copy(endsOn = d, error = null) }
 
-    /** Resolve MIME of the picked media and map to a supported kind/extension. */
+    fun consumeMediaToast() = _uiState.update { it.copy(mediaToastEvent = null) }
+
+    /** Resolve MIME + byte size of the picked media and validate upload limits early. */
     fun onMediaPicked(uri: Uri) {
         val resolver = ServiceLocator.appContext.contentResolver
         val mime = resolver.getType(uri)
-        val (kind, ext) = when (mime) {
-            "image/jpeg" -> MediaKind.IMAGE to "jpg"
-            "image/webp" -> MediaKind.IMAGE to "webp"
-            "video/mp4" -> MediaKind.VIDEO to "mp4"
-            else -> {
-                _uiState.update { it.copy(error = "Format tidak didukung. Gunakan JPG, WebP, atau MP4.") }
-                return
+        val sizeBytes = MediaUploadLimits.querySizeBytes(resolver, uri)
+        val displayName = MediaUploadLimits.queryDisplayName(resolver, uri)
+        when (val result = MediaUploadLimits.validatePickedMedia(mime, sizeBytes, displayName)) {
+            is MediaUploadLimits.PickValidation.Invalid -> {
+                _uiState.update {
+                    it.copy(
+                        mediaError = result.message,
+                        mediaToastEvent = result.message,
+                        error = result.message,
+                    )
+                }
             }
-        }
-        mediaExt = ext
-        _uiState.update {
-            it.copy(
-                mediaUri = uri.toString(),
-                mediaName = "Media terpilih (.$ext)",
-                mediaKind = kind,
-                // Replacing inherited media with a picked file: the two sources are exclusive.
-                templateMediaPath = null,
-                templateMediaLabel = null,
-                templateMediaPreviewUrl = null,
-                error = null,
-            )
+
+            is MediaUploadLimits.PickValidation.Valid -> {
+                mediaExt = result.ext
+                _uiState.update {
+                    it.copy(
+                        mediaUri = uri.toString(),
+                        mediaName = result.displayLabel,
+                        mediaKind = result.kind,
+                        rawSizeBytes = result.sizeBytes,
+                        isPickedMp4 = result.isAlreadyMp4,
+                        mediaError = null,
+                        mediaToastEvent = null,
+                        // Replacing inherited media with a picked file: the two sources are exclusive.
+                        templateMediaPath = null,
+                        templateMediaLabel = null,
+                        templateMediaPreviewUrl = null,
+                        error = null,
+                    )
+                }
+            }
         }
     }
 
@@ -423,16 +446,31 @@ class CreateTaskViewModel(
         when {
             s.selectedAnakId == null -> return fail("Pilih anak terlebih dahulu.")
             s.judul.isBlank() -> return fail("Judul program ajar wajib diisi.")
-            !s.hasMedia || s.mediaKind == null ->
-                return fail("Foto/video demonstrasi wajib diunggah.")
-            s.mediaUri != null && mediaExt == null ->
-                return fail("Foto/video demonstrasi wajib diunggah.")
+            !s.hasMedia || s.mediaKind == null -> {
+                val msg = "Foto/video demonstrasi wajib diunggah."
+                _uiState.update { it.copy(error = msg, mediaError = msg, mediaToastEvent = msg) }
+                return
+            }
+            s.mediaUri != null && mediaExt == null -> {
+                val msg = "Foto/video demonstrasi wajib diunggah."
+                _uiState.update { it.copy(error = msg, mediaError = msg, mediaToastEvent = msg) }
+                return
+            }
             relawanId == null -> return fail("Sesi tidak valid. Silakan login ulang.")
         }
         validateRecurrence(s)?.let { return fail(it) }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true, error = null, templateWarning = null) }
+            _uiState.update {
+                it.copy(
+                    isSubmitting = true,
+                    error = null,
+                    mediaError = null,
+                    templateWarning = null,
+                    uploadStage = null,
+                    uploadProgress = null,
+                )
+            }
             try {
                 // Two sources, one destination. Inherited media is copied server-side, so reusing
                 // a template costs no upload at all -- and the copy is what puts the object under
@@ -440,20 +478,56 @@ class CreateTaskViewModel(
                 val path = if (s.editingTask != null && s.mediaUri != null && uploadedEditMedia?.first == s.mediaUri) {
                     uploadedEditMedia!!.second
                 } else if (s.mediaUri != null) {
-                    val bytes = if (s.editingTask != null && s.mediaKind == MediaKind.IMAGE) {
+                    val context = ServiceLocator.appContext
+                    val pickedUri = Uri.parse(s.mediaUri)
+                    val isImage = s.mediaKind == MediaKind.IMAGE
+                    val uploadedPath = if (isImage) {
+                        _uiState.update { it.copy(uploadStage = "Memperkecil ukuran foto...", uploadProgress = null) }
                         mediaExt = "jpg"
-                        com.antoniusindra.sipatokkong.core.media.ImageCompressor.compressToJpeg(ServiceLocator.appContext, Uri.parse(s.mediaUri))
-                    } else withContext(Dispatchers.IO) {
-                        ServiceLocator.appContext.contentResolver
-                            .openInputStream(Uri.parse(s.mediaUri))
-                            ?.use { it.readBytes() }
-                    } ?: throw IllegalStateException("Gagal membaca file media.")
-                    taskRepository.uploadDemo(s.selectedAnakId!!, bytes, mediaExt!!).also { if (s.editingTask != null) uploadedEditMedia = s.mediaUri!! to it }
+                        val bytes = ImageCompressor.compressToJpeg(context, pickedUri)
+                        if (bytes.size > MediaUploadLimits.MAX_IMAGE_UPLOAD_BYTES) {
+                            throw UserFacingException("Foto terlalu besar untuk diunggah (maks. 6 MB).")
+                        }
+                        _uiState.update { it.copy(uploadStage = "Mengunggah foto...", uploadProgress = null) }
+                        taskRepository.uploadDemo(s.selectedAnakId!!, bytes, "jpg")
+                    } else {
+                        _uiState.update { it.copy(uploadStage = "Memperkecil ukuran video...", uploadProgress = 0f) }
+                        val videoFile = VideoCompressorHelper.prepareForUpload(
+                            context = context,
+                            uri = pickedUri,
+                            isAlreadyMp4 = s.isPickedMp4,
+                            rawSizeBytes = s.rawSizeBytes,
+                            onProgress = { p -> _uiState.update { it.copy(uploadProgress = p) } },
+                        )
+                        try {
+                            if (videoFile.length() > MediaUploadLimits.MAX_VIDEO_UPLOAD_BYTES) {
+                                throw UserFacingException(
+                                    "Ukuran video hasil kompresi (${MediaUploadLimits.formatSizeMb(videoFile.length())}) " +
+                                        "masih melebihi batas 50 MB. Gunakan video berdurasi lebih pendek."
+                                )
+                            }
+                            mediaExt = "mp4"
+                            _uiState.update { it.copy(uploadStage = "Mengunggah video...", uploadProgress = 0f) }
+                            taskRepository.uploadDemoFile(
+                                anakId = s.selectedAnakId!!,
+                                file = videoFile,
+                                ext = "mp4",
+                                onProgress = { p -> _uiState.update { it.copy(uploadProgress = p) } },
+                            )
+                        } finally {
+                            videoFile.delete()
+                        }
+                    }
+                    if (s.editingTask != null) uploadedEditMedia = s.mediaUri!! to uploadedPath
+                    uploadedPath
                 } else if (s.editingTask != null) {
                     s.editingTask.mediaPath
                 } else {
+                    _uiState.update { it.copy(uploadStage = "Menyiapkan media template...", uploadProgress = null) }
                     taskRepository.copyTemplateToDemo(s.templateMediaPath!!, s.selectedAnakId!!)
                 }
+
+                _uiState.update { it.copy(uploadStage = "Menyimpan program ajar...", uploadProgress = null) }
 
                 val changes = TaskInsert(
                         anakId = s.selectedAnakId,
@@ -498,10 +572,28 @@ class CreateTaskViewModel(
                 } else null
 
                 _uiState.update {
-                    it.copy(isSubmitting = false, isSuccess = true, templateWarning = warning)
+                    it.copy(
+                        isSubmitting = false,
+                        isSuccess = true,
+                        templateWarning = warning,
+                        uploadStage = null,
+                        uploadProgress = null,
+                    )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(isSubmitting = false, error = ErrorText.of(e, "Gagal menyimpan program ajar")) }
+                val msg = ErrorText.of(e, "Gagal menyimpan program ajar")
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        uploadStage = null,
+                        uploadProgress = null,
+                        error = msg,
+                        mediaError = if (e is UserFacingException) msg else it.mediaError,
+                        mediaToastEvent = if (e is UserFacingException) msg else null,
+                    )
+                }
             }
         }
     }

@@ -13,8 +13,11 @@ import com.antoniusindra.sipatokkong.core.media.ImageCompressor
 import com.antoniusindra.sipatokkong.core.media.MediaBucket
 import com.antoniusindra.sipatokkong.core.media.MediaDownloadHandler
 import com.antoniusindra.sipatokkong.core.media.MediaRef
+import com.antoniusindra.sipatokkong.core.media.MediaUploadLimits
+import com.antoniusindra.sipatokkong.core.media.VideoCompressorHelper
 import com.antoniusindra.sipatokkong.core.net.Connectivity
 import com.antoniusindra.sipatokkong.core.util.ErrorText
+import com.antoniusindra.sipatokkong.core.util.UserFacingException
 import com.antoniusindra.sipatokkong.data.model.ChildResponse
 import com.antoniusindra.sipatokkong.data.model.Documentation
 import com.antoniusindra.sipatokkong.data.model.DocumentationInsert
@@ -52,7 +55,14 @@ data class TaskDetailUiState(
     val duration: WorkDuration? = null,
     val catatan: String = "",
     val proofUri: String? = null,
+    val proofName: String? = null,
     val proofKind: MediaKind? = null,
+    val rawProofSizeBytes: Long? = null,
+    val isProofMp4: Boolean = false,
+    val proofError: String? = null,
+    val proofToastEvent: String? = null,
+    val uploadStage: String? = null,
+    val uploadProgress: Float? = null,
     val isSubmitting: Boolean = false,
     val isSuccess: Boolean = false,
     val submitError: String? = null,
@@ -172,27 +182,43 @@ class TaskDetailViewModel(
     fun onDurationChange(d: WorkDuration) = _uiState.update { it.copy(duration = d) }
     fun onCatatanChange(v: String) = _uiState.update { it.copy(catatan = v) }
 
+    fun consumeProofToast() = _uiState.update { it.copy(proofToastEvent = null) }
+
     /**
-     * Accepts a proof from either source, gallery or camera.
-     *
-     * The camera path reaches here as a FileProvider URI whose MIME is resolved from the file
-     * SUFFIX -- `CameraUriManager` creates `.jpg`, which resolves to `image/jpeg` and so passes the
-     * whitelist below. Those two facts are coupled and neither file says so on its own: change the
-     * suffix there and every camera capture starts failing here with "Format tidak didukung".
+     * Accepts a proof from either source, gallery or camera (photo `.jpg` or video `.mp4`).
      */
     fun onProofPicked(uri: Uri) {
-        val mime = ServiceLocator.appContext.contentResolver.getType(uri)
-        val (kind, ext) = when (mime) {
-            "image/jpeg" -> MediaKind.IMAGE to "jpg"
-            "image/webp" -> MediaKind.IMAGE to "webp"
-            "video/mp4" -> MediaKind.VIDEO to "mp4"
-            else -> {
-                _uiState.update { it.copy(submitError = "Format tidak didukung. Gunakan JPG, WebP, atau MP4.") }
-                return
+        val resolver = ServiceLocator.appContext.contentResolver
+        val mime = resolver.getType(uri)
+        val sizeBytes = MediaUploadLimits.querySizeBytes(resolver, uri)
+        val displayName = MediaUploadLimits.queryDisplayName(resolver, uri)
+        when (val result = MediaUploadLimits.validatePickedMedia(mime, sizeBytes, displayName)) {
+            is MediaUploadLimits.PickValidation.Invalid -> {
+                _uiState.update {
+                    it.copy(
+                        proofError = result.message,
+                        proofToastEvent = result.message,
+                        submitError = result.message,
+                    )
+                }
+            }
+
+            is MediaUploadLimits.PickValidation.Valid -> {
+                proofExt = result.ext
+                _uiState.update {
+                    it.copy(
+                        proofUri = uri.toString(),
+                        proofName = result.displayLabel,
+                        proofKind = result.kind,
+                        rawProofSizeBytes = result.sizeBytes,
+                        isProofMp4 = result.isAlreadyMp4,
+                        proofError = null,
+                        proofToastEvent = null,
+                        submitError = null,
+                    )
+                }
             }
         }
-        proofExt = ext
-        _uiState.update { it.copy(proofUri = uri.toString(), proofKind = kind, submitError = null) }
     }
 
     fun submit() {
@@ -202,7 +228,8 @@ class TaskDetailViewModel(
         if (s.tugas?.cancelledAt != null) return
         val orangtuaId = currentProfile()?.id
         if (s.proofUri == null || s.proofKind == null || proofExt == null) {
-            _uiState.update { it.copy(submitError = "Pilih foto/video bukti terlebih dahulu.") }
+            val msg = "Pilih foto/video bukti terlebih dahulu."
+            _uiState.update { it.copy(submitError = msg, proofError = msg, proofToastEvent = msg) }
             return
         }
         if (orangtuaId == null) {
@@ -210,53 +237,64 @@ class TaskDetailViewModel(
             return
         }
 
-        // Kemandirian and durasi are their own columns now, so the note holds only what the
-        // parent actually typed. Previously the answer was prefixed into this text, which made it
-        // impossible to count or chart.
         val note = s.catatan.trim().ifBlank { null }
 
-        // Asked before the attempt, not after it. Without this the user waits out a connection
-        // timeout to be told something the phone already knew -- and here they burn upload data
-        // getting there. A false positive is possible (see Connectivity), so the mapped error on
-        // the way back still has the last word.
         if (!Connectivity.isOnline(ServiceLocator.appContext)) {
-            _uiState.update { it.copy(submitError = ErrorText.OFFLINE) }
+            _uiState.update { it.copy(submitError = ErrorText.OFFLINE, proofToastEvent = ErrorText.OFFLINE) }
             return
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true, submitError = null) }
+            _uiState.update {
+                it.copy(
+                    isSubmitting = true,
+                    submitError = null,
+                    proofError = null,
+                    uploadStage = null,
+                    uploadProgress = null,
+                )
+            }
             try {
-                // Compressed, not raw. This path uploaded whatever the user picked at full size,
-                // which survived only because a gallery pick is usually already small. A camera
-                // photo is 3-8 MB, and this app's stated constraint is 200 KB -- paid for out of a
-                // low-income family's data. Adding capture without this would be a bandwidth
-                // regression wearing a feature's clothes.
-                //
-                // Images only: compressToJpeg re-encodes as JPEG, which would corrupt a video.
-                // Video proof therefore still uploads raw -- recorded as debt, and not reachable
-                // from the camera, which only takes photos.
+                val context = ServiceLocator.appContext
+                val pickedUri = Uri.parse(s.proofUri)
                 val isImage = s.proofKind == MediaKind.IMAGE
-                val bytes = if (isImage) {
-                    ImageCompressor.compressToJpeg(ServiceLocator.appContext, Uri.parse(s.proofUri))
+                val path = if (isImage) {
+                    _uiState.update { it.copy(uploadStage = "Memperkecil ukuran foto...", uploadProgress = null) }
+                    val bytes = ImageCompressor.compressToJpeg(context, pickedUri)
+                    if (bytes.size > MediaUploadLimits.MAX_IMAGE_UPLOAD_BYTES) {
+                        throw UserFacingException("Foto bukti terlalu besar untuk diunggah (maks. 6 MB).")
+                    }
+                    _uiState.update { it.copy(uploadStage = "Mengunggah foto...", uploadProgress = null) }
+                    taskRepository.uploadDocumentation(tugas.anakId, bytes, "jpg")
                 } else {
-                    withContext(Dispatchers.IO) {
-                        ServiceLocator.appContext.contentResolver
-                            .openInputStream(Uri.parse(s.proofUri))
-                            ?.use { it.readBytes() }
-                    } ?: throw IllegalStateException("Gagal membaca file bukti.")
+                    _uiState.update { it.copy(uploadStage = "Memperkecil ukuran video...", uploadProgress = 0f) }
+                    val videoFile = VideoCompressorHelper.prepareForUpload(
+                        context = context,
+                        uri = pickedUri,
+                        isAlreadyMp4 = s.isProofMp4,
+                        rawSizeBytes = s.rawProofSizeBytes,
+                        onProgress = { p -> _uiState.update { it.copy(uploadProgress = p) } },
+                    )
+                    try {
+                        if (videoFile.length() > MediaUploadLimits.MAX_VIDEO_UPLOAD_BYTES) {
+                            throw UserFacingException(
+                                "Ukuran video hasil kompresi (${MediaUploadLimits.formatSizeMb(videoFile.length())}) " +
+                                    "masih melebihi batas 50 MB. Gunakan video berdurasi lebih pendek."
+                            )
+                        }
+                        _uiState.update { it.copy(uploadStage = "Mengunggah video...", uploadProgress = 0f) }
+                        taskRepository.uploadDocumentationFile(
+                            anakId = tugas.anakId,
+                            file = videoFile,
+                            ext = "mp4",
+                            onProgress = { p -> _uiState.update { it.copy(uploadProgress = p) } },
+                        )
+                    } finally {
+                        videoFile.delete()
+                    }
                 }
 
-                // Last guard before the bucket's own limit rejects it with a raw error, matching
-                // what CreatePresensiViewModel already does.
-                if (bytes.size > ImageCompressor.MAX_UPLOAD_BYTES) {
-                    throw IllegalStateException("Bukti terlalu besar untuk diunggah. Coba file lain.")
-                }
-
-                // The compressor always emits JPEG, so a picked .webp would otherwise be stored
-                // under a name that lies about its contents.
-                val ext = if (isImage) "jpg" else proofExt!!
-                val path = taskRepository.uploadDocumentation(tugas.anakId, bytes, ext)
+                _uiState.update { it.copy(uploadStage = "Menyimpan bukti pengerjaan...", uploadProgress = null) }
 
                 val dokumentasiId = taskRepository.createDocumentation(
                     DocumentationInsert(
@@ -280,9 +318,28 @@ class TaskDetailViewModel(
                         durasi = s.duration?.dbValue,
                     )
                 )
-                _uiState.update { it.copy(isSubmitting = false, isSuccess = true) }
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        isSuccess = true,
+                        uploadStage = null,
+                        uploadProgress = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(isSubmitting = false, submitError = ErrorText.of(e, "Gagal mengirim bukti")) }
+                val msg = ErrorText.of(e, "Gagal mengirim bukti")
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        uploadStage = null,
+                        uploadProgress = null,
+                        submitError = msg,
+                        proofError = if (e is UserFacingException) msg else it.proofError,
+                        proofToastEvent = if (e is UserFacingException) msg else null,
+                    )
+                }
             }
         }
     }
